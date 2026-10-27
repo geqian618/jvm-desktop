@@ -10,11 +10,11 @@
     </radialGradient>
   </defs>
 
-  <rect width="512" height="512" rx="118" fill="url(#bg)"/>
-  <rect width="512" height="512" rx="118" fill="url(#glow)"/>
+  <rect width="512" height="512" rx="80" fill="url(#bg)"/>
+  <rect width="512" height="512" rx="80" fill="url(#glow)"/>
 
-  <!-- 字形整体放大 1.1 并按含把手的外接框居中 -->
-  <g transform="translate(-59 -20.6) scale(1.1)">
+  <!-- 杯身居中（把手向右伸展），字形放大 1.2 -->
+  <g transform="translate(-51.2 -45.5) scale(1.2)">
     <!-- handle: drawn behind the cup body -->
     <circle cx="356" cy="297" r="45" fill="none" stroke="#FFFFFF" stroke-width="21"/>
 
@@ -40,6 +40,6 @@
   </g>
 
   <!-- layer gaps: end exactly at the slanted cup edge so the handle stays intact -->
-  <rect x="84" y="264.3" width="235.4" height="14.3" fill="url(#bg)"/>
-  <rect x="84" y="332.5" width="223.3" height="14.3" fill="url(#bg)"/>
+  <rect x="159.8" y="265.3" width="192.5" height="15.6" fill="url(#bg)"/>
+  <rect x="171.3" y="339.7" width="169.4" height="15.6" fill="url(#bg)"/>
 </svg>
