@@ -263,15 +263,22 @@ label {
   }
 }
 
-/* 全局滚动条：默认约 17px 过宽，统一设为 6px（WebView2/Chromium） */
+/* 全局滚动条：纵向与横向统一 4px，去掉系统默认的箭头按钮，
+   保证页面、表格、日志等所有可滚动区域尺寸一致 */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 4px;
+  height: 4px;
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 ::-webkit-scrollbar-thumb {
   background: #c9cdd4;
-  border-radius: 3px;
+  border-radius: 2px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
@@ -279,6 +286,7 @@ label {
 }
 
 ::-webkit-scrollbar-track,
+::-webkit-scrollbar-track-piece,
 ::-webkit-scrollbar-corner {
   background: transparent;
 }

@@ -33,6 +33,20 @@ function progressOf(r: ReleaseInfo) {
   return store.installStates[r.id];
 }
 
+// 列内速度用最紧凑形式（如 12.3M/s），列宽有限
+function compactSpeed(r: ReleaseInfo): string {
+  const s = progressOf(r)?.speed;
+  if (!s) return "";
+  const text = formatSize(s).replace(/\s+/g, "");
+  return `${text.replace(/([KMGT])B/, "$1")}/s`;
+}
+
+// 环形进度：半径 8 的周长固定，dashoffset 控制已填充比例
+const RING_LEN = 2 * Math.PI * 8;
+function ringOffset(percent: number): number {
+  return RING_LEN * (1 - Math.min(100, Math.max(0, percent)) / 100);
+}
+
 // 点击"失败"弹出完整错误（打包版没有控制台日志，这是唯一的错误出口）
 function showError(p: InstallProgress) {
   dialog.alert({
@@ -200,21 +214,29 @@ function vendorName(r: ReleaseInfo): string {
           <td class="actions">
             <template v-if="progressOf(r)">
               <span v-if="progressOf(r)!.stage === 'download'" class="dl-row">
-                <span class="dl-label">{{ t("available.downloading") }}</span>
-                <span class="progress-track">
-                  <span
-                    class="progress-fill"
-                    :style="{ width: progressOf(r)!.percent + '%' }"
-                  />
-                </span>
-                <span class="dl-text">
-                  <span class="dl-percent">{{ progressOf(r)!.percent.toFixed(0) }}%</span>
-                  <span v-if="progressOf(r)!.speed" class="dl-speed muted">
-                    · {{ formatSize(progressOf(r)!.speed ?? 0) }}/s
+                <span class="dl-main">
+                  <span class="ring-wrap">
+                    <svg class="ring" viewBox="0 0 20 20">
+                      <circle class="ring-bg" cx="10" cy="10" r="8" />
+                      <circle
+                        class="ring-fill"
+                        cx="10"
+                        cy="10"
+                        r="8"
+                        :stroke-dasharray="RING_LEN"
+                        :stroke-dashoffset="ringOffset(progressOf(r)!.percent)"
+                      />
+                    </svg>
                   </span>
+                  <span class="dl-percent">{{ progressOf(r)!.percent.toFixed(0) }}%</span>
+                  <span class="dl-speed" :title="compactSpeed(r)">{{ compactSpeed(r) }}</span>
                 </span>
-                <button class="btn-ghost btn-sm" @click="store.cancelTask(r.id)">
-                  {{ t("common.cancel") }}
+                <button
+                  class="btn-compact"
+                  :title="t('common.cancel')"
+                  @click="store.cancelTask(r.id)"
+                >
+                  ×
                 </button>
               </span>
               <span v-else-if="progressOf(r)!.stage === 'prepare'" class="loading-row">
@@ -274,21 +296,62 @@ function vendorName(r: ReleaseInfo): string {
 .table th,
 .table td {
   white-space: nowrap;
-}
-
-/* 名称列锁在内容最大宽度附近，避免按比例分摊时它作为最宽列
-   摊走过多富余宽度；超长的值截断省略，悬停 title 可看全名 */
-.name-cell {
-  max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* 操作列锁定宽度：自动布局下，下载进度文本每次刷新都会改变该列
-   的内容宽度，导致整表列宽重排（即「抖动」）；锁定后阶段切换、
-   百分比/速度变化只在列内消化，其它列纹丝不动 */
+/* 名称列超长的值截断省略，悬停 title 可看全名 */
+.name-cell {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 列宽按「内容宽度 + 相同留白」反推百分比，让每列右侧留白接近，
+   列间隔因此均匀；整表随窗口等比缩放，换设备不变形。
+   fixed 布局保证百分比精确生效，内容超出时由单元格 ellipsis 截断 */
+/* fixed 布局下单元格 min-width 不生效，用表格最小宽度保证各列不塌陷：
+   操作列 13% 在 1000px 时约 130px，足够放下两个按钮 */
+.table {
+  table-layout: fixed;
+  min-width: 1000px;
+}
+
+.table th:nth-child(1) {
+  width: 18%;
+}
+
+.table th:nth-child(2) {
+  width: 15%;
+}
+
+.table th:nth-child(3) {
+  width: 13%;
+}
+
+.table th:nth-child(4) {
+  width: 13%;
+}
+
+.table th:nth-child(5) {
+  width: 14%;
+}
+
+.table th:nth-child(6) {
+  width: 14%;
+}
+
+.table th:nth-child(7) {
+  width: 13%;
+}
+
+/* 操作列内容右对齐：按钮贴住表格右边缘；表头保持左对齐 */
 .actions {
-  width: 264px;
+  text-align: right;
+}
+
+/* 固定布局下窗口很窄时，按钮改为向左溢出而不是被 ellipsis 裁掉 */
+.actions {
+  overflow: visible;
 }
 
 /* 行高恒定：空闲(两个按钮)与下载中(进度行)强制等高并统一垂直居中。
@@ -300,39 +363,89 @@ function vendorName(r: ReleaseInfo): string {
   gap: 6px;
 }
 
-/* 下载中一行：进度条弹性填充操作列剩余宽度；display/align 由
-   .actions > * 统一提供，这里只补进度行内部的子元素间距 */
+/* 下载中一行：左侧环、百分比、速度按 6px 间距排列，取消固定贴右，
+   速度宽度变化不会影响取消图标的位置 */
 .dl-row {
-  gap: 6px;
   width: 100%;
+  justify-content: space-between;
+  gap: 6px;
 }
 
-.dl-row .progress-track {
-  flex: 1;
-  width: auto;
-  min-width: 32px;
-  margin-right: 0;
-}
-
-/* 「下载中」标签：进度条前，宽度天然恒定 */
-.dl-label {
-  white-space: nowrap;
-  font-size: 12px;
-}
-
-/* 百分比+速度段在进度条之后：速度段用自然宽度（永远紧贴前后元素，
-   不留空隙）；百分比段固定 26px 吸收 "9%→100%" 的位数变化，速度起点
-   因此固定。位数变化带来的整体宽度增减由弹性进度条吸收，取消按钮
-   作为行尾元素位置恒定 */
-.dl-text {
+.dl-main {
   display: inline-flex;
-  gap: 4px;
-  white-space: nowrap;
-  font-size: 12px;
+  align-items: center;
+  min-width: 0;
+  gap: 0;
 }
 
+/* 环形进度：18px 圆环替代横向进度条，把宽度还给表格列 */
+.ring-wrap {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin-right: 6px;
+}
+
+.ring {
+  width: 13px;
+  height: 13px;
+  transform: rotate(-90deg);
+}
+
+.ring circle {
+  fill: none;
+  stroke-width: 3;
+}
+
+.ring-bg {
+  stroke: var(--border);
+}
+
+.ring-fill {
+  stroke: var(--btn);
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.2s linear;
+}
+
+/* 百分比固定宽度，吸收 "9%→100%" 的位数变化，行内元素位置稳定 */
 .dl-percent {
-  width: 26px;
+  width: 24px;
+  margin-right: 6px;
+  font-size: 11px;
+  color: var(--text);
+}
+
+/* 操作列变窄后同步收紧按钮内边距：保证「已下载」这种三字按钮
+   加「安装」也能完整放下，不被 ellipsis 吞掉 */
+.actions .btn-sm {
+  padding: 4px 8px;
+}
+
+/* 速度取自然宽度，和其它元素保持同样的 6px 间距；空间不足时省略 */
+.dl-speed {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+  font-size: 11px;
+  color: var(--text2);
+  white-space: nowrap;
+}
+
+/* 取消按钮弱化为纯图标：无边框、灰色，悬停变红 */
+.btn-compact {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--text2);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.btn-compact:hover {
+  color: var(--danger);
 }
 
 .page-header {
