@@ -460,6 +460,14 @@ A complete download proceeds as follows:
   holds it, show a clear "close the relevant processes" message;
 - "Cancel default version" fully restores `default` / `current` / shims / environment variables.
 
+### Working with IDEs
+
+Point the JDK used by your IDE at `<data root>/current`; later switches then follow `current`
+automatically with no further configuration. Reload the project or restart the IDE to take effect.
+
+> If the IDE still uses the old version after a switch, make sure its JDK path was not resolved
+> to a concrete version directory; point it back to `current`.
+
 ## Development Guide
 
 ### Directory Structure
@@ -516,6 +524,10 @@ cargo clippy --workspace -- -D warnings   # Lint
 Changes to environment variables (`JAVA_HOME` / `PATH`) only affect **newly launched** terminals.
 Everyday switching of the `current` link is immediate; for already-open terminals, just open a new
 window. After the first configuration or a repair, `jvm use` will prompt you to reopen the terminal.
+
+**Q: I switched the default version but the IDE still uses the old JDK?**
+Point the IDE's JDK at `<data root>/current` and it will follow every switch afterwards — see
+[Working with IDEs](#working-with-ides).
 
 **Q: `java -version` fails with "no effective JDK found"?**
 The current directory has no binding and no global default is set. Run `jvm use temurin@17` to set a
