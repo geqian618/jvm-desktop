@@ -363,11 +363,11 @@ function vendorName(r: ReleaseInfo): string {
   gap: 6px;
 }
 
-/* 下载中一行：左侧环、百分比、速度按 6px 间距排列，取消固定贴右，
-   速度宽度变化不会影响取消图标的位置 */
+/* 下载中一行整体靠右：四个元素依次紧排（间距 6px），与按钮的右对齐
+   保持同一基线，速度不会和取消图标被拉开 */
 .dl-row {
   width: 100%;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 6px;
 }
 
