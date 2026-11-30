@@ -14,7 +14,7 @@
   <rect width="512" height="512" rx="80" fill="url(#glow)"/>
 
   <!-- 杯身略偏左，平衡向右伸展的把手；字形放大 1.2 -->
-  <g transform="translate(-61.2 -45.5) scale(1.2)">
+  <g transform="translate(-67.2 -45.5) scale(1.2)">
     <!-- handle: drawn behind the cup body -->
     <circle cx="356" cy="297" r="45" fill="none" stroke="#FFFFFF" stroke-width="21"/>
 
@@ -40,6 +40,6 @@
   </g>
 
   <!-- layer gaps: end exactly at the slanted cup edge so the handle stays intact -->
-  <rect x="149.8" y="265.3" width="192.5" height="15.6" fill="url(#bg)"/>
-  <rect x="161.3" y="339.7" width="169.4" height="15.6" fill="url(#bg)"/>
+  <rect x="143.8" y="265.3" width="192.5" height="15.6" fill="url(#bg)"/>
+  <rect x="155.3" y="339.7" width="169.4" height="15.6" fill="url(#bg)"/>
 </svg>
