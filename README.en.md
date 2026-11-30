@@ -24,6 +24,7 @@
 ## Table of Contents
 
 - [Introduction](#introduction)
+- [Screenshots](#screenshots)
 - [Features](#features)
 - [Installation](#installation)
 - [Quick Start](#quick-start)
@@ -60,6 +61,14 @@ multi-vendor, multi-platform JDK landscape:
 - **Shim mechanism**: `java` / `javac` and friends are forwarded through shims under
   `<data root>/bin`; shims resolve the version for the current directory and inject `JAVA_HOME` into
   child processes — maven / gradle need zero extra configuration.
+
+## Screenshots
+
+The **All Versions** page: filter every GA package in the data source by vendor, major version,
+support type and archive format. Each row shows the JDK version, support type (LTS / STS) and size,
+with one-click **Download** or **Install** on the right.
+
+![All Versions page](docs/images/versions-all.png)
 
 ## Features
 
