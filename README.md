@@ -7,7 +7,7 @@
 **GUI + CLI 双模式的 JDK 版本管理工具**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.1.0-brightgreen.svg)](../../releases)
+[![Release](https://img.shields.io/badge/release-v0.1.1-brightgreen.svg)](../../releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#安装)
 [![Rust](https://img.shields.io/badge/Rust-2021%20edition-orange.svg)](#安装)
 [![Tauri](https://img.shields.io/badge/Tauri-2.x-24C8DB.svg)](#安装)

@@ -1,6 +1,6 @@
   {
   "productName": "JVM Desktop",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "identifier": "io.github.jvmdesktop.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
