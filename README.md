@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="src/assets/icon.png" alt="JVM Desktop" width="120" />
+<img src="brand/icon.svg" alt="JVM Desktop" width="120" />
 
 # JVM Desktop
 
