@@ -68,7 +68,7 @@ The **All Versions** page: filter every GA package in the data source by vendor,
 support type and archive format. Each row shows the JDK version, support type (LTS / STS) and size,
 with one-click **Download** or **Install** on the right.
 
-![All Versions page](docs/images/versions-all.png)
+![App preview](docs/images/应用预览.png)
 
 ## Features
 
