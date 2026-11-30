@@ -1,15 +1,18 @@
 name: Package
 
 on:
+  # 只在发版 tag 或手动触发时打包：推 master 不再跑全量构建。
+  # 否则一次发版会同时触发「分支 + tag」两轮三平台构建，重复消耗
+  # macOS/Windows 分钟数，且排队拿不到 runner 的任务被取消后会让整轮标红，
+  # 容易被误判成打包失败。
   push:
-    branches: [main, master]
     tags: ["v*"]
   workflow_dispatch:
 
 permissions:
   contents: write
 
-# 同一分支/ tag 的新推送会取消尚未完成的旧构建，避免排队浪费额度
+# 同一 ref 的新推送会取消尚未完成的旧构建，避免排队浪费额度
 concurrency:
   group: package-${{ github.ref }}
   cancel-in-progress: true
