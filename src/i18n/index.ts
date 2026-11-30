@@ -155,6 +155,15 @@ const zhCN = {
       "设为默认 JDK 时会把 current 联接指向该版本、写入用户环境变量 JAVA_HOME 并把 .jvm/bin 加入用户 PATH；java 等命令的 shim 会按项目关联自动选择版本。已打开的终端需重新打开才能生效",
     switchHintUnix:
       "设为默认 JDK 时会重建 current 符号链接并提示把 JAVA_HOME / PATH 写入 shell 配置文件，新开的终端生效",
+    about: "关于",
+    version: "版本号",
+    checkUpdate: "检查更新",
+    checking: "检查中…",
+    checkUpdateHint: "从 GitHub Releases 获取最新版本",
+    updateLatest: "已是最新版本",
+    updateAvailable: "发现新版本 {v}",
+    updateFailed: "检查失败，请检查网络连接",
+    goDownload: "前往下载",
   },
   common: {
     loading: "加载中…",
@@ -328,6 +337,15 @@ const enUS = {
       "Setting a default JDK re-points the current junction, writes the user environment variable JAVA_HOME and adds .jvm/bin to the user Path; shims pick versions per project binding. Already opened terminals must be reopened.",
     switchHintUnix:
       "Setting a default JDK re-creates the current symlink and hints adding JAVA_HOME / PATH to your shell profile. New terminals will pick it up.",
+    about: "About",
+    version: "Version",
+    checkUpdate: "Check for updates",
+    checking: "Checking…",
+    checkUpdateHint: "Fetch the latest version from GitHub Releases",
+    updateLatest: "You're on the latest version",
+    updateAvailable: "New version available: {v}",
+    updateFailed: "Check failed. Please verify your network connection.",
+    goDownload: "Go to download",
   },
   common: {
     loading: "Loading…",

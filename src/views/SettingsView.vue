@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { getVersion } from "@tauri-apps/api/app";
 import { open } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { CONFIG_FALLBACK, useAppStore } from "../stores/app";
 import { useDialogStore } from "../stores/dialog";
 import { api } from "../api";
@@ -74,7 +76,68 @@ async function runHealthRepair() {
   }
 }
 
+// ---------- 关于 / 检查更新 ----------
+
+// 更新信息取自 GitHub Releases
+const RELEASES_LATEST =
+  "https://api.github.com/repos/geqian618/jvm-desktop/releases/latest";
+
+const version = ref("");
+const checking = ref(false);
+const updateState = ref<"idle" | "latest" | "available" | "failed">("idle");
+const latestTag = ref("");
+const latestUrl = ref("");
+
+const updateHint = computed(() => {
+  switch (updateState.value) {
+    case "latest":
+      return t("settings.updateLatest");
+    case "available":
+      return t("settings.updateAvailable", { v: latestTag.value });
+    case "failed":
+      return t("settings.updateFailed");
+    default:
+      return t("settings.checkUpdateHint");
+  }
+});
+
+/** 按数字段比较版本，忽略前导 v 与非数字后缀 */
+function isNewer(a: string, b: string): boolean {
+  const pa = a.replace(/^v/i, "").split(".").map((x) => parseInt(x, 10) || 0);
+  const pb = b.replace(/^v/i, "").split(".").map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] ?? 0;
+    const y = pb[i] ?? 0;
+    if (x !== y) return x > y;
+  }
+  return false;
+}
+
+async function checkUpdate() {
+  if (checking.value) return;
+  checking.value = true;
+  updateState.value = "idle";
+  try {
+    const res = await fetch(RELEASES_LATEST, {
+      headers: { Accept: "application/vnd.github+json" },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const rel = (await res.json()) as { tag_name?: string; html_url?: string };
+    latestTag.value = rel.tag_name ?? "";
+    latestUrl.value = rel.html_url ?? "";
+    updateState.value =
+      latestTag.value && isNewer(latestTag.value, version.value)
+        ? "available"
+        : "latest";
+  } catch {
+    updateState.value = "failed";
+  } finally {
+    checking.value = false;
+  }
+}
+
 onMounted(async () => {
+  version.value = await getVersion();
   // CLI 与 GUI 共写 setting.json：进入设置页先重读一次磁盘，
   // 外部（CLI）注册/切换的数据源立即可见，也缩小快照写回的覆盖窗口。
   await store.reloadConfig();
@@ -545,6 +608,44 @@ async function removeSource(index: number) {
         {{ isWindows ? t("settings.switchHint") : t("settings.switchHintUnix") }}
       </p>
     </section>
+
+    <section class="card">
+      <h3>{{ t("settings.about") }}</h3>
+
+      <div class="row">
+        <div class="row-main">
+          <div class="row-title">{{ t("settings.version") }}</div>
+        </div>
+        <div class="row-control">
+          <span class="mono version-text">{{ version || "—" }}</span>
+        </div>
+      </div>
+
+      <div class="row">
+        <div class="row-main">
+          <div class="row-title">{{ t("settings.checkUpdate") }}</div>
+          <div class="row-desc">{{ updateHint }}</div>
+        </div>
+        <div class="row-control">
+          <div class="ctl-group">
+            <button
+              class="btn-primary btn-sm"
+              :disabled="checking"
+              @click="checkUpdate"
+            >
+              {{ checking ? t("settings.checking") : t("settings.checkUpdate") }}
+            </button>
+            <button
+              v-if="updateState === 'available' && latestUrl"
+              class="btn-ghost btn-sm"
+              @click="openUrl(latestUrl)"
+            >
+              {{ t("settings.goDownload") }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
     </div>
   </div>
 </template>
@@ -936,6 +1037,11 @@ h2 {
   font-size: 12px;
   color: var(--text2);
   line-height: 1.8;
+}
+
+.version-text {
+  font-size: 13px;
+  color: var(--text2);
 }
 
 /* 数据源保存成功的轻提示：对齐 Element Plus ElMessage 实测样式，
