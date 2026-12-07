@@ -22,12 +22,7 @@ export const api = {
   getMajorVersions: () => invoke<MajorVersion[]>("get_major_versions"),
   getAvailableVendors: (operatingSystem: string, architecture: string) =>
     invoke<string[]>("get_available_vendors", { operatingSystem, architecture }),
-  getAllReleases: (
-    distribution: string,
-    operatingSystem: string,
-    architecture: string,
-    archiveType: string,
-  ) =>
+  getAllReleases: (distribution: string, operatingSystem: string, architecture: string, archiveType: string,) =>
     invoke<ReleaseInfo[]>("get_all_releases", {
       distribution,
       operatingSystem,
