@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "before:build": "node scripts/before-build.mjs",
-    "icons": "node scripts/generate-icons.mjs",
+    "icons": "tauri icon src/assets/icon.png -o crates/jvm-tauri/icons && node -e \"require('node:fs').copyFileSync('crates/jvm-tauri/icons/128x128@2x.png','public/icon.png')\"",
     "preview": "vite preview",
     "tauri": "tauri"
   },
