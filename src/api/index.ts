@@ -44,8 +44,7 @@ export const api = {
   uninstallJdk: (dir: string) => invoke<void>("uninstall_jdk", { dir }),
   openDir: (path: string) => invoke<void>("open_dir", { path }),
   listProjects: () => invoke<ProjectEntry[]>("list_projects"),
-  bindProject: (path: string, id: string) =>
-    invoke<boolean>("bind_project", { path, id }),
+  bindProject: (path: string, id: string) => invoke<boolean>("bind_project", { path, id }),
   unbindProject: (path: string) => invoke<boolean>("unbind_project", { path }),
   pickFolder: () => invoke<string | null>("pick_folder"),
 };
