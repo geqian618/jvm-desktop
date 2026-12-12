@@ -3127,11 +3127,13 @@ dependencies = [
  "gpui_platform",
  "jvm-core",
  "log",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "tokio",
  "tracing",
  "unicode-segmentation",
+ "windows-sys 0.59.0",
  "winreg",
 ]
 

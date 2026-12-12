@@ -30,6 +30,9 @@ log = "0.4"
 [target.'cfg(windows)'.dependencies]
 # 读取系统强调色：原生复选框选中态用它填充
 winreg = { workspace = true }
+# 取窗口 HWND，补上 gpui 缺失的「还原」窗口操作
+raw-window-handle = "0.6"
+windows-sys = { workspace = true }
 
 [build-dependencies]
 embed-resource = "3.0"

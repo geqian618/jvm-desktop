@@ -89,7 +89,11 @@ fn content_area() -> gpui::Div {
         .pl(px(CONTENT_PADDING_X))
 }
 
-/// 标题栏右侧的窗口按钮：42px 宽、通栏高，点击交给系统处理。
+/// 标题栏右侧的窗口按钮：42px 宽、通栏高。
+///
+/// 注册成系统标题栏按钮：悬浮提示与最大化按钮的贴靠布局都由系统绘制，
+/// 和原生窗口保持一致；点击动作仍由应用处理（mousedown 阻止冒泡后，
+/// 系统不会再执行默认的最小化 / 最大化 / 关闭）。
 /// SVG 不继承文字颜色：图标自己带颜色，悬停换色靠所在分组。
 fn win_btn(
     id: &'static str,
@@ -102,16 +106,15 @@ fn win_btn(
         .group(id)
         .w(px(42.0))
         .h_full()
+        .flex_none()
         .flex()
         .items_center()
         .justify_center()
         .window_control_area(area)
-        // 阻止冒泡，避免触发标题栏拖动；动作在 on_click 里自己做：
-        // 一旦 mousedown 被应用层拦下，gpui 就不再交给系统处理非客户区按钮
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, window, _| match area {
             WindowControlArea::Min => window.minimize_window(),
-            WindowControlArea::Max => window.zoom_window(),
+            WindowControlArea::Max => toggle_zoom(window),
             WindowControlArea::Close => window.remove_window(),
             WindowControlArea::Drag => {}
         })
@@ -127,6 +130,40 @@ fn win_btn(
                     s.text_color(rgb(if close { 0xffffff } else { theme::TEXT }))
                 }),
         )
+}
+
+/// 最大化 / 还原切换：gpui 的 `zoom_window()` 在 Windows 上只做最大化，
+/// 已最大化时再调用不会还原；这里对已最大化的情况直接走系统还原。
+fn toggle_zoom(window: &mut Window) {
+    if !window.is_maximized() {
+        window.zoom_window();
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        // gpui 的 Window 自带同名方法（返回 AnyWindowHandle），这里必须显式
+        // 走 trait，才能拿到平台原生句柄
+        let Ok(handle) = <Window as HasWindowHandle>::window_handle(window) else {
+            return;
+        };
+        if let RawWindowHandle::Win32(win32) = handle.as_raw() {
+            unsafe {
+                // 必须异步：同步 ShowWindow 会在当前事件处理过程中立刻投递
+                // WM_SIZE，gpui 此时无法更新窗口尺寸，布局会继续按最大化时
+                // 的宽度绘制，右侧的窗口按钮就被画到窗口外了
+                windows_sys::Win32::UI::WindowsAndMessaging::ShowWindowAsync(
+                    win32.hwnd.get() as *mut core::ffi::c_void,
+                    windows_sys::Win32::UI::WindowsAndMessaging::SW_RESTORE,
+                );
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        // macOS / Linux 的 zoom 本身带切换语义
+        window.zoom_window();
+    }
 }
 
 /// 弹窗正文按原文换行渲染（对应 CSS 的 `white-space: pre-line`：保留换行、折叠行首尾空白）。
@@ -361,23 +398,15 @@ impl Root {
             .pl(px(20.0))
             .border_b_1()
             .border_color(rgb(theme::BORDER))
-            // 自定义标题栏：按住空白处拖动窗口，双击最大化 / 还原
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_, event: &MouseDownEvent, window, _| {
-                    if event.click_count == 2 {
-                        window.zoom_window();
-                    } else {
-                        window.start_window_move();
-                    }
-                }),
-            )
             .child(
-                // 品牌：logo 上移 1px 做光学对齐（同前端的 translateY(-1px)）
+                // 品牌：logo 上移 1px 做光学对齐（同前端的 translateY(-1px)）。
+                // 整块标记为系统拖动区域：拖动、双击最大化 / 还原都交给系统处理
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(px(8.0))
+                    .window_control_area(WindowControlArea::Drag)
                     .child(gpui::img(logo()).size(px(20.0)).mb(px(2.0)).flex_none())
                     .child(
                         div()
@@ -388,15 +417,23 @@ impl Root {
             )
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .items_stretch()
                     .gap(px(6.0))
                     .children(Tab::ALL.iter().map(|tab| self.tab_button(*tab, cx))),
             )
-            .child(div().flex_1())
+            .child(
+                // 中间的空白区域同样是系统拖动区域（保留贴边吸附、双击最大化的原生行为）
+                div()
+                    .flex_1()
+                    .h_full()
+                    .window_control_area(WindowControlArea::Drag),
+            )
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_stretch()
                     .child(win_btn("win-min", theme::WIN_MIN, false, WindowControlArea::Min))
                     .child(win_btn(
@@ -423,6 +460,7 @@ impl Root {
         div()
             .id(tab.key())
             .h(px(38.0))
+            .flex_none()
             .flex()
             .items_center()
             .px(px(6.0))
