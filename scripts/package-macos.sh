@@ -23,7 +23,7 @@ app="$work/JVM Desktop.app"
 rm -rf "$work"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
-cp "$bin_dir/jvm-gpui" "$app/Contents/MacOS/jvm-desktop-bin"
+cp "$bin_dir/jvm-desktop" "$app/Contents/MacOS/jvm-desktop-bin"
 cp "$bin_dir/jvm" "$app/Contents/MacOS/jvm"
 chmod +x "$app/Contents/MacOS/jvm-desktop-bin" "$app/Contents/MacOS/jvm"
 

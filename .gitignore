@@ -9,3 +9,4 @@ dist/
 .idea/
 dists.json
 probe_all.json
+*.exe

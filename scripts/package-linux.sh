@@ -25,7 +25,7 @@ mkdir -p \
   "$pkgroot/usr/share/applications" \
   "$pkgroot/usr/share/icons/hicolor/256x256/apps"
 cp "$bin_dir/jvm" "$pkgroot/usr/lib/jvm-desktop/jvm"
-cp "$bin_dir/jvm-gpui" "$pkgroot/usr/lib/jvm-desktop/jvm-desktop-bin"
+cp "$bin_dir/jvm-desktop" "$pkgroot/usr/lib/jvm-desktop/jvm-desktop-bin"
 chmod +x "$pkgroot/usr/lib/jvm-desktop/jvm" "$pkgroot/usr/lib/jvm-desktop/jvm-desktop-bin"
 
 cat > "$pkgroot/usr/bin/jvm-desktop" <<'WRAPPER'
@@ -82,7 +82,7 @@ mkdir -p \
   "$appdir/usr/share/applications" \
   "$appdir/usr/share/icons/hicolor/256x256/apps"
 cp "$bin_dir/jvm" "$appdir/usr/lib/jvm-desktop/jvm"
-cp "$bin_dir/jvm-gpui" "$appdir/usr/lib/jvm-desktop/jvm-desktop-bin"
+cp "$bin_dir/jvm-desktop" "$appdir/usr/lib/jvm-desktop/jvm-desktop-bin"
 chmod +x "$appdir/usr/lib/jvm-desktop/jvm" "$appdir/usr/lib/jvm-desktop/jvm-desktop-bin"
 
 cp "$icon" "$appdir/jvm-desktop.png"

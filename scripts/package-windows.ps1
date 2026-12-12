@@ -31,7 +31,7 @@ try {
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
     Copy-Item (Join-Path $targetDir "jvm.exe") (Join-Path $stage "jvm.exe") -Force
-    Copy-Item (Join-Path $targetDir "jvm-gpui.exe") (Join-Path $stage "JVM Desktop.exe") -Force
+    Copy-Item (Join-Path $targetDir "jvm-desktop.exe") (Join-Path $stage "JVM Desktop.exe") -Force
     Copy-Item (Join-Path $root "crates\jvm-gpui\resources\icon.ico") (Join-Path $stage "icon.ico") -Force
 
     $makensis = $null

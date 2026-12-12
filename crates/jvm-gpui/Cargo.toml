@@ -11,7 +11,7 @@ authors.workspace = true
 name = "jvm_gpui"
 
 [[bin]]
-name = "jvm-gpui"
+name = "jvm-desktop"
 path = "src/main.rs"
 
 [dependencies]
