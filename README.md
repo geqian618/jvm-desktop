@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="src/assets/icon.png" alt="JVM Desktop" width="120" />
+<img src="crates/jvm-gpui/resources/icon.png" alt="JVM Desktop" width="120" />
 
 # JVM Desktop
 
@@ -9,9 +9,8 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/badge/release-v0.1.1-brightgreen.svg)](../../releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#安装)
-[![Rust](https://img.shields.io/badge/Rust-2021%20edition-orange.svg)](#安装)
-[![Tauri](https://img.shields.io/badge/Tauri-2.x-24C8DB.svg)](#安装)
-[![Vue](https://img.shields.io/badge/Vue-3-42b883.svg)](#安装)
+[![Rust](https://img.shields.io/badge/Rust-1.100%2B-orange.svg)](#安装)
+[![gpui](https://img.shields.io/badge/gpui-0.3-4B8BBE.svg)](#安装)
 
 **简体中文** | [English](README.en.md)
 
@@ -47,7 +46,7 @@
 开源项目用 Temurin 17、试试 GraalVM 原生镜像……手动改 `JAVA_HOME`、维护 `PATH`、
 每个项目记住该用哪个版本，既繁琐又容易出错。
 
-**JVM Desktop**（命令行下叫 `jvm`）用 Rust + Tauri 完整实现了 nvm-desktop 的同源理念
+**JVM Desktop**（命令行下叫 `jvm`）用 Rust + gpui 完整实现了 nvm-desktop 的同源理念
 （项目绑定文件 `.nvmdrc` 在 Java 场景对应为 `.jvmrc`），并针对 JDK 多发行商、
 多平台的场景做了重新设计：
 
@@ -70,7 +69,7 @@
 - [x] **多发行版支持** — Temurin、Zulu、Corretto、GraalVM（Community）、Dragonwell、
       Microsoft OpenJDK、毕盛（Bisheng）等，数据源基于 [foojay Disco API](https://api.foojay.io/)，
       亦可切换 Adoptium 官方 API 或任意 foojay 兼容镜像
-- [x] **GUI + CLI 双模式** — 图形界面（Tauri 2 + Vue 3）负责浏览与安装，命令行负责脚本化与
+- [x] **GUI + CLI 双模式** — 图形界面（gpui 原生）负责浏览与安装，命令行负责脚本化与
       日常切换，两者共享同一份数据与同一套解析规则
 - [x] **项目级版本绑定** — `.jvmrc` + `projects.json` 两级项目绑定，目录向上逐级解析
 - [x] **可靠的下载** — 分块并发、断点续传（`.part` + `.part.json`）、流式 SHA-256 校验，
@@ -90,16 +89,19 @@
 
 | 场景 | 要求 |
 |---|---|
-| 运行 GUI / CLI | Windows 10+ / macOS 11+ / Linux（WebKitGTK） |
-| 源码构建 | Rust 1.77+（Tauri 2 要求）、Node.js 20 LTS+、各平台系统依赖（Tauri prerequisites） |
+| 运行 GUI / CLI | Windows 10+ / macOS 11+ / Linux（X11 或 Wayland） |
+| 源码构建 | Rust 1.100+（`rust-toolchain.toml` 已固定版本）、Linux 需 Wayland/X11/fontconfig 开发包 |
 
 ### 方式一：下载预编译版本
 
 前往 [Releases](../../releases) 页面下载对应平台的安装包：
 
-- **Windows**：`.exe` NSIS 安装包（安装器自动完成 PATH 与环境变量配置）
-- **macOS**：`.dmg`
-- **Linux**：`.deb` / `.AppImage`
+- **Windows**：`.exe` NSIS 安装包（安装时无需额外配置；设为默认版本时由应用写入用户环境变量）
+- **macOS**：`.dmg`（拖入 Applications；无开发者证书，首次打开可能需右键 → 打开）
+- **Linux**：`.deb` 或 `.AppImage`
+
+> 从旧 Tauri 版升级时，请先卸载旧版再安装，避免两个卸载入口并存。旧版数据在原来
+> 的 `workspace` 里，可先备份，装新版后拷到新的数据根；或设置 `JVM_HOME` 指回旧目录。
 
 ### 方式二：从源码构建
 
@@ -111,9 +113,20 @@ cd jvm-desktop
 cargo build --release -p jvm-cli
 # 产物：target/release/jvm
 
-# 构建 GUI（自动先构建 CLI 并拷贝为 shim 载体）
-npm install
-npm run tauri build
+# 构建 GUI（gpui 原生界面）
+cargo build --release -p jvm-gpui
+
+# 本地直接运行 GUI
+cargo run -p jvm-gpui
+
+# Windows 安装包（需要 NSIS）
+powershell -File scripts/package-windows.ps1
+
+# macOS DMG（在 macOS 上执行）
+bash scripts/package-macos.sh aarch64 aarch64-apple-darwin
+
+# Linux deb + AppImage（在 Linux 上执行，APPIMAGETOOL 指向 appimagetool）
+APPIMAGETOOL=/path/to/appimagetool bash scripts/package-linux.sh
 ```
 
 ## 快速上手
@@ -269,6 +282,12 @@ jvm config remove 内部镜像                    # 删除自定义预设（内�
    数据根取其上一级，避免递归嵌套）；
 3. 以上都不可得时回退用户主目录下 `.jvm`。
 
+安装包默认数据根：
+
+- **Windows NSIS**：`<安装目录>\workspace`（由 exe 位置推导）
+- **macOS `.app`**：`~/Library/Application Support/JVM Desktop`（启动器设置 `JVM_HOME`）
+- **Linux `.deb` / `.AppImage`**：`${XDG_DATA_HOME:-~/.local/share}/jvm-desktop`（启动脚本设置 `JVM_HOME`）
+
 目录布局：
 
 ```text
@@ -351,16 +370,16 @@ CLI、GUI、shim 使用**同一套**解析逻辑，任意目录下执行 `java` 
 ### 总体结构
 
 单一 Cargo workspace，三个 crate；**GUI 与 CLI 都是薄壳，全部业务逻辑收敛在 `jvm-core`**
-（纯 Rust、零 Tauri 依赖、可单测）：
+（纯 Rust、零 GUI 依赖、可单测）：
 
 ```text
-┌──────────────── jvm-tauri（GUI 壳）────────────────┐
-│ Vue 3 + TS + Vite + Pinia + vue-i18n               │
-│  页面: 所有版本 / 已安装 / 项目关联 / 设置 / 日志     │
-└────────△───────────────────────△───────────────────┘
-         │ invoke / event（下载进度）│
+┌────────────── jvm-gpui（GUI 壳）──────────────┐
+│ gpui 原生界面（Rust）                          │
+│  页面: 所有版本 / 已安装 / 项目关联 / 设置 / 日志 │
+└────────△──────────────────────────────────────┘
+         │ 任务 / 事件（下载进度）
 ┌────────┴─────────┐      ┌─────────┴────────┐
-│  jvm-tauri cmds  │      │  jvm-cli (clap)  │
+│ jvm-gpui backend │      │  jvm-cli (clap)  │
 └────────┬─────────┘      └─────────┬────────┘
          └────────────┬─────────────┘
               ┌───────┴────────────────────────────────┐
@@ -444,18 +463,12 @@ jvm-desktop/
 ├── crates/
 │   ├── jvm-core/     # 核心库：版本源、下载器、安装器、切换器、shim、store（纯 Rust，零 GUI 依赖）
 │   ├── jvm-cli/      # CLI 薄壳（clap）：jvm 命令，同时是 shim 的实现载体
-│   └── jvm-tauri/    # Tauri 2.x 薄壳：GUI 命令层 + shim 入口
-├── src/              # Vue 3 + TS + Vite 前端（GUI）
-│   ├── api/          # invoke 封装
-│   ├── components/   # 通用组件
-│   ├── i18n/         # 中英文案
-│   ├── stores/       # Pinia 状态
-│   └── views/        # 五个页面
+│   └── jvm-gpui/     # gpui 原生 GUI：状态层、命令层、通用控件与五个页面
 ├── docs/             # 视频教程等文档
-├── index.html
-├── package.json
+├── packaging/        # Windows NSIS 安装包脚本
+├── scripts/          # 打包脚本（Windows NSIS / macOS DMG / Linux deb+AppImage）
 ├── Cargo.toml        # workspace
-└── vite.config.ts
+└── rust-toolchain.toml
 ```
 
 ### 常用命令
@@ -463,9 +476,11 @@ jvm-desktop/
 ```bash
 # 构建
 cargo build --release -p jvm-cli          # CLI
-npm run dev                               # 前端开发服务器（GUI dev 由 tauri 拉起）
-npm run tauri dev                         # GUI 开发模式
-npm run tauri build                       # GUI 打包（自动先构建 CLI 并拷贝为 shim 载体）
+cargo build --release -p jvm-gpui         # GUI
+cargo run -p jvm-gpui                     # GUI 开发模式
+powershell -File scripts/package-windows.ps1  # Windows NSIS 安装包
+bash scripts/package-macos.sh aarch64 aarch64-apple-darwin  # macOS DMG
+bash scripts/package-linux.sh                # Linux deb + AppImage
 
 # 测试与检查
 cargo test --workspace                    # 全部单元测试（含临时目录隔离的核心逻辑）
@@ -479,7 +494,7 @@ cargo clippy --workspace -- -D warnings   # lint
 - **路径注入**：核心库不直接读 `$HOME`，一切经 `Home`（`JVM_HOME` 可覆盖），
   测试用 `tempfile` 临时目录；
 - **阻塞 IO 不进 async worker**：解压、删除、`java -version` 验证等重 IO 在
-  Tauri 侧走 `spawn_blocking`；
+  GUI 侧走阻塞线程池；
 - **配置原子写**：先 `.tmp` 再 rename，损坏回退默认值；
 - **Windows 兼容**：文件占用预检、junction 链接、注册表备份回滚，见[工作原理](#工作原理)专节。
 
@@ -530,4 +545,4 @@ JDK，不扫描 `JAVA_HOME`、Windows 注册表或系统常见位置——早期
 - [nvm-desktop](https://github.com/1111mp/nvm-desktop) — 同源设计灵感来源：数据目录布局、shim 转发机制、项目级版本绑定与 GUI + CLI 双模式
 - [foojay Disco API](https://api.foojay.io/) — 默认 JDK 元信息数据源
 - [Adoptium API](https://api.adoptium.net/v3) — Temurin 官方数据源
-- [Tauri](https://tauri.app/) 与 [Vue.js](https://vuejs.org/) — GUI 技术栈
+- [gpui](https://github.com/zed-industries/zed/tree/main/crates/gpui) — GUI 技术栈

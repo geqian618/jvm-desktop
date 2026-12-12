@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="src/assets/icon.png" alt="JVM Desktop" width="120" />
+<img src="crates/jvm-gpui/resources/icon.png" alt="JVM Desktop" width="120" />
 
 # JVM Desktop
 
@@ -9,9 +9,8 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/badge/release-v0.1.1-brightgreen.svg)](../../releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#installation)
-[![Rust](https://img.shields.io/badge/Rust-2021%20edition-orange.svg)](#installation)
-[![Tauri](https://img.shields.io/badge/Tauri-2.x-24C8DB.svg)](#installation)
-[![Vue](https://img.shields.io/badge/Vue-3-42b883.svg)](#installation)
+[![Rust](https://img.shields.io/badge/Rust-1.100%2B-orange.svg)](#installation)
+[![gpui](https://img.shields.io/badge/gpui-0.3-4B8BBE.svg)](#installation)
 
 [简体中文](README.md) | **English**
 
@@ -48,7 +47,7 @@ for company projects, Temurin 17 for open-source work, trying out GraalVM native
 editing `JAVA_HOME`, maintaining `PATH`, and remembering which version each project needs is tedious
 and error-prone.
 
-**JVM Desktop** (`jvm` on the command line) fully implements the nvm-desktop philosophy in Rust + Tauri
+**JVM Desktop** (`jvm` on the command line) fully implements the nvm-desktop philosophy in Rust + gpui
 (the project binding file `.nvmdrc` becomes `.jvmrc` in the Java world), redesigned for the
 multi-vendor, multi-platform JDK landscape:
 
@@ -75,7 +74,7 @@ with one-click **Download** or **Install** on the right.
 - [x] **Multi-distribution support** — Temurin, Zulu, Corretto, GraalVM (Community), Dragonwell,
       Microsoft OpenJDK, Bisheng, and more; metadata from the [foojay Disco API](https://api.foojay.io/),
       switchable to the official Adoptium API or any foojay-compatible mirror
-- [x] **GUI + CLI dual modes** — the graphical interface (Tauri 2 + Vue 3) handles browsing and
+- [x] **GUI + CLI dual modes** — the graphical interface (native gpui) handles browsing and
       installing, the command line handles scripting and day-to-day switching; both share the same
       data and the same resolution rules
 - [x] **Project-level version binding** — two-level binding via `.jvmrc` + `projects.json`, resolved
@@ -101,16 +100,20 @@ with one-click **Download** or **Install** on the right.
 
 | Scenario | Requirement |
 |---|---|
-| Running GUI / CLI | Windows 10+ / macOS 11+ / Linux (WebKitGTK) |
-| Building from source | Rust 1.77+ (required by Tauri 2), Node.js 20 LTS+, platform system dependencies (Tauri prerequisites) |
+| Running GUI / CLI | Windows 10+ / macOS 11+ / Linux (X11 or Wayland) |
+| Building from source | Rust 1.100+ (pinned by `rust-toolchain.toml`); Linux needs Wayland/X11/fontconfig development packages |
 
 ### Option 1: Download a Prebuilt Binary
 
 Head to the [Releases](../../releases) page and download the installer for your platform:
 
-- **Windows**: `.exe` NSIS installer (the installer configures PATH and environment variables automatically)
-- **macOS**: `.dmg`
-- **Linux**: `.deb` / `.AppImage`
+- **Windows**: `.exe` NSIS installer (no extra setup during install; the app writes user environment variables when you set a default version)
+- **macOS**: `.dmg` (drag into Applications; no developer certificate, so the first launch may need right-click → Open)
+- **Linux**: `.deb` or `.AppImage`
+
+> Upgrading from the old Tauri build: uninstall it first, then install this version, so you don't
+> end up with two uninstall entries. The old data lives in the previous `workspace`; back it up and
+> copy it into the new data root after installing, or set `JVM_HOME` back to the old directory.
 
 ### Option 2: Build from Source
 
@@ -122,9 +125,20 @@ cd jvm-desktop
 cargo build --release -p jvm-cli
 # Output: target/release/jvm
 
-# Build the GUI (automatically builds the CLI first and copies it as the shim carrier)
-npm install
-npm run tauri build
+# Build the GUI (native gpui interface)
+cargo build --release -p jvm-gpui
+
+# Run the GUI locally
+cargo run -p jvm-gpui
+
+# Windows installer (requires NSIS)
+powershell -File scripts/package-windows.ps1
+
+# macOS DMG (run on macOS)
+bash scripts/package-macos.sh aarch64 aarch64-apple-darwin
+
+# Linux deb + AppImage (run on Linux; APPIMAGETOOL points to appimagetool)
+APPIMAGETOOL=/path/to/appimagetool bash scripts/package-linux.sh
 ```
 
 ## Quick Start
@@ -285,6 +299,12 @@ resolved in this order:
    `<data root>/bin/jvm`, the data root is its parent directory, avoiding recursive nesting);
 3. Fall back to `.jvm` in the user's home directory when neither is available.
 
+Installed packages' default data roots:
+
+- **Windows NSIS**: `<install directory>\workspace` (derived from the exe location)
+- **macOS `.app`**: `~/Library/Application Support/JVM Desktop` (the launcher sets `JVM_HOME`)
+- **Linux `.deb` / `.AppImage`**: `${XDG_DATA_HOME:-~/.local/share}/jvm-desktop` (the launcher sets `JVM_HOME`)
+
 Directory layout:
 
 ```text
@@ -376,16 +396,16 @@ page (intranet deployment / acceleration mirrors). Rules:
 ### Overall Structure
 
 A single Cargo workspace with three crates; **both the GUI and CLI are thin shells — all business
-logic converges in `jvm-core`** (pure Rust, zero Tauri dependencies, unit-testable):
+logic converges in `jvm-core`** (pure Rust, zero GUI dependencies, unit-testable):
 
 ```text
-┌──────────────── jvm-tauri (GUI shell) ───────────────┐
-│ Vue 3 + TS + Vite + Pinia + vue-i18n                 │
+┌──────────────── jvm-gpui (GUI shell) ─────────────────┐
+│ Native gpui interface (Rust)                          │
 │  Pages: All Versions / Installed / Projects / Settings / Logs │
-└────────△───────────────────────△─────────────────────┘
-         │ invoke / event (download progress) │
+└────────△──────────────────────────────────────────────┘
+         │ tasks / events (download progress)
 ┌────────┴─────────┐      ┌─────────┴────────┐
-│  jvm-tauri cmds  │      │  jvm-cli (clap)  │
+│ jvm-gpui backend │      │  jvm-cli (clap)  │
 └────────┬─────────┘      └─────────┬────────┘
          └────────────┬─────────────┘
               ┌───────┴────────────────────────────────┐
@@ -486,18 +506,12 @@ jvm-desktop/
 ├── crates/
 │   ├── jvm-core/     # Core library: version sources, downloader, installer, switcher, shim, store (pure Rust, zero GUI dependencies)
 │   ├── jvm-cli/      # CLI thin shell (clap): the jvm command, also the implementation carrier for the shim
-│   └── jvm-tauri/    # Tauri 2.x thin shell: GUI command layer + shim entry point
-├── src/              # Vue 3 + TS + Vite frontend (GUI)
-│   ├── api/          # invoke wrappers
-│   ├── components/   # Shared components
-│   ├── i18n/         # Chinese/English copy
-│   ├── stores/       # Pinia state
-│   └── views/        # Five pages
+│   └── jvm-gpui/     # Native gpui GUI: state layer, command layer, shared controls and five pages
 ├── docs/             # Video tutorials and other docs
-├── index.html
-├── package.json
+├── packaging/        # Windows NSIS installer script
+├── scripts/          # Packaging scripts (Windows NSIS / macOS DMG / Linux deb+AppImage)
 ├── Cargo.toml        # workspace
-└── vite.config.ts
+└── rust-toolchain.toml
 ```
 
 ### Common Commands
@@ -505,9 +519,11 @@ jvm-desktop/
 ```bash
 # Build
 cargo build --release -p jvm-cli          # CLI
-npm run dev                               # Frontend dev server (the GUI dev server is launched by tauri)
-npm run tauri dev                         # GUI development mode
-npm run tauri build                       # GUI packaging (builds the CLI first and copies it as the shim carrier)
+cargo build --release -p jvm-gpui         # GUI
+cargo run -p jvm-gpui                     # GUI development mode
+powershell -File scripts/package-windows.ps1  # Windows NSIS installer
+bash scripts/package-macos.sh aarch64 aarch64-apple-darwin  # macOS DMG
+bash scripts/package-linux.sh                # Linux deb + AppImage
 
 # Tests and checks
 cargo test --workspace                    # All unit tests (including core logic isolated with temporary directories)
@@ -522,7 +538,7 @@ cargo clippy --workspace -- -D warnings   # Lint
 - **Path injection**: the core library never reads `$HOME` directly — everything goes through `Home`
   (overridable via `JVM_HOME`), and tests use `tempfile` temporary directories;
 - **No blocking IO in async workers**: heavy IO such as extraction, deletion, and `java -version`
-  verification runs via `spawn_blocking` on the Tauri side;
+  verification runs on the GUI blocking thread pool;
 - **Atomic config writes**: `.tmp` first, then rename; fall back to defaults on corruption;
 - **Windows compatibility**: file-occupancy pre-checks, junction links, registry backup and
   rollback — see the dedicated [How It Works](#how-it-works) section.
@@ -581,4 +597,4 @@ single line `vendor@version`.
 - [nvm-desktop](https://github.com/1111mp/nvm-desktop) — the inspiration for the same-lineage design: data directory layout, shim forwarding, project-level version binding, and the GUI + CLI dual-mode approach
 - [foojay Disco API](https://api.foojay.io/) — the default JDK metadata source
 - [Adoptium API](https://api.adoptium.net/v3) — the official Temurin data source
-- [Tauri](https://tauri.app/) and [Vue.js](https://vuejs.org/) — the GUI tech stack
+- [gpui](https://github.com/zed-industries/zed/tree/main/crates/gpui) — the GUI tech stack

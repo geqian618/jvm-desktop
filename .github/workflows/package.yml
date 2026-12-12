@@ -2,9 +2,6 @@ name: Package
 
 on:
   # 只在发版 tag 或手动触发时打包：推 master 不再跑全量构建。
-  # 否则一次发版会同时触发「分支 + tag」两轮三平台构建，重复消耗
-  # macOS/Windows 分钟数，且排队拿不到 runner 的任务被取消后会让整轮标红，
-  # 容易被误判成打包失败。
   push:
     tags: ["v*"]
   workflow_dispatch:
@@ -25,42 +22,28 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Setup Rust toolchain (stable, MSVC)
+      - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable-x86_64-pc-windows-msvc
+          toolchain: 1.100.1
 
       - name: Cache cargo registry and target dir
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
 
-      - name: Install frontend dependencies
-        run: npm ci
+      # 独立 NSIS 脚本不需要 Tauri；windows-latest 通常自带 NSIS，这里兜底安装
+      - name: Install NSIS
+        run: choco install nsis -y --no-progress
 
-      # tauri build 会执行 beforeBuildCommand（npm run before:build）：
-      #   vite 构建前端 → cargo build jvm-cli → 复制 CLI 本体为打包资源，
-      # 随后编译 jvm-tauri 并产出 NSIS 安装包。
-      # windows-latest 镜像已自带 WebView2 Runtime 与 NSIS 依赖，无需额外安装。
-      - name: Build and bundle
-        run: npm run tauri build
-
-      # 安装包文件名统一为小写连字符风格（jvm-desktop_0.1.0_x64-setup.exe）
-      - name: Normalize installer filename
-        shell: bash
-        run: bash .github/scripts/normalize-names.sh target/release/bundle/nsis
+      - name: Build and package
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File ./scripts/package-windows.ps1
 
       - name: Upload NSIS installer
         uses: actions/upload-artifact@v4
         with:
           name: jvm-desktop-windows-x64
-          path: target/release/bundle/nsis/*.exe
+          path: target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
 
       # 仅在推送 v* tag 时发布 GitHub Release（workflow_dispatch 构建只上传 Artifact）
@@ -71,7 +54,7 @@ jobs:
         shell: bash
         run: bash .github/scripts/publish-release.sh target/release/bundle/nsis/*-setup.exe
 
-  macos-dmg:
+  macos:
     name: macOS ${{ matrix.arch }}（DMG）
     runs-on: macos-latest
     strategy:
@@ -79,22 +62,17 @@ jobs:
       matrix:
         include:
           - target: aarch64-apple-darwin
-            arch: Apple Silicon
+            arch: aarch64
           - target: x86_64-apple-darwin
-            arch: Intel
+            arch: x86_64
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Setup Rust toolchain (stable)
+      - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
 
       - name: Cache cargo registry and target dir
@@ -103,82 +81,70 @@ jobs:
           workspaces: .
           key: ${{ matrix.target }}
 
-      - name: Install frontend dependencies
-        run: npm ci
-
-      # --target 指定产物架构（Apple Silicon / Intel 各出一个 DMG）；
-      # TAURI_TARGET 让 beforeBuildCommand 把 jvm-cli 也按同一架构编译。
-      # 未配置 Apple 开发者证书时 tauri 以 ad-hoc 签名打包，用户首次打开
-      # 需右键 → 打开绕过 Gatekeeper。
-      - name: Build and bundle
-        run: npm run tauri build -- --target ${{ matrix.target }}
-        env:
-          TAURI_TARGET: ${{ matrix.target }}
-
-      - name: Normalize DMG filename
-        run: bash .github/scripts/normalize-names.sh target/${{ matrix.target }}/release/bundle/dmg
+      - name: Build and package
+        run: bash scripts/package-macos.sh ${{ matrix.arch }} ${{ matrix.target }}
 
       - name: Upload DMG
         uses: actions/upload-artifact@v4
         with:
-          name: jvm-desktop-macos-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          name: jvm-desktop-macos-${{ matrix.arch }}
+          path: target/package/*.dmg
           if-no-files-found: error
 
       - name: Publish to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash .github/scripts/publish-release.sh target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+        run: bash .github/scripts/publish-release.sh target/package/*.dmg
 
   linux:
-    name: Linux x64（AppImage & deb）
+    name: Linux x64（deb & AppImage）
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Setup Rust toolchain (stable)
+      - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
 
       - name: Cache cargo registry and target dir
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
 
-      # Tauri v2 Linux 官方依赖清单 + AppImage 打包工具所需的 libfuse2
+      # gpui_platform 的 wayland/x11 与 font-kit 构建依赖
       - name: Install Linux system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev build-essential curl wget file \
-            libxdo-dev libssl-dev libayatana-appindicator3-dev \
-            librsvg2-dev libfuse2
+            build-essential pkg-config libssl-dev file libfuse2 \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libfontconfig1-dev libfreetype6-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libvulkan-dev
 
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: Build and bundle
-        run: npm run tauri build
-
-      - name: Normalize package filenames
+      - name: Download appimagetool
         run: |
-          bash .github/scripts/normalize-names.sh target/release/bundle/appimage
-          bash .github/scripts/normalize-names.sh target/release/bundle/deb
+          curl -fL -o /tmp/appimagetool.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage || \
+          curl -fL -o /tmp/appimagetool.AppImage \
+            https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool.AppImage
 
-      - name: Upload AppImage and deb
+      - name: Build and package
+        env:
+          APPIMAGETOOL: /tmp/appimagetool.AppImage
+        run: bash scripts/package-linux.sh
+
+      - name: Upload packages
         uses: actions/upload-artifact@v4
         with:
           name: jvm-desktop-linux-x64
           path: |
-            target/release/bundle/appimage/*.AppImage
-            target/release/bundle/deb/*.deb
+            target/package/*.deb
+            target/package/*.AppImage
           if-no-files-found: error
 
       - name: Publish to GitHub Release
@@ -187,5 +153,5 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           bash .github/scripts/publish-release.sh \
-            target/release/bundle/appimage/*.AppImage \
-            target/release/bundle/deb/*.deb
+            target/package/*.deb \
+            target/package/*.AppImage

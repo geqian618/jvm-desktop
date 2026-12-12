@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/jvm-core", "crates/jvm-cli", "crates/jvm-tauri"]
+members = ["crates/jvm-core", "crates/jvm-cli", "crates/jvm-gpui"]
 
 [workspace.package]
 version = "0.1.1"

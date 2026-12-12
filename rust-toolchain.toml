@@ -1,0 +1,3 @@
+[toolchain]
+# gpui 0.3 依赖的部分 API 需要 1.100+ 才稳定；固定工具链避免默认 stable 版本过旧
+channel = "1.100.1"

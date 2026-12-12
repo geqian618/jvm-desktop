@@ -7,6 +7,5 @@ node_modules/
 dist/
 .DS_Store
 .idea/
-crates/jvm-tauri/jvm.exe
 dists.json
 probe_all.json

@@ -8,7 +8,7 @@ pub enum Error {
     Io(#[from] std::io::Error),
 
     #[error("网络请求失败: {0}")]
-    Http(#[from] reqwest::Error),
+    Http(String),
 
     #[error("JSON 解析失败: {0}")]
     Json(#[from] serde_json::Error),
@@ -45,6 +45,21 @@ pub enum Error {
 
     #[error("{0}")]
     Message(String),
+}
+
+impl From<reqwest::Error> for Error {
+    /// 把底层原因（连接被重置、DNS、证书等）一并带进文案：只显示
+    /// "error sending request" 无法判断问题出在哪一层。
+    fn from(err: reqwest::Error) -> Self {
+        let mut message = err.to_string();
+        let mut source = std::error::Error::source(&err);
+        while let Some(cause) = source {
+            message.push_str(": ");
+            message.push_str(&cause.to_string());
+            source = cause.source();
+        }
+        Error::Http(message)
+    }
 }
 
 impl Error {
