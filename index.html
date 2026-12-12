@@ -5,9 +5,42 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/png" href="/icon.png" />
     <title>JVM Desktop</title>
+    <style>
+      /* Vue 挂载前的启动占位：避免 WebView 加载脚本期间显示为空白白屏 */
+      html,
+      body,
+      #app {
+        height: 100%;
+        margin: 0;
+      }
+      body {
+        background: #ffffff;
+      }
+      .boot {
+        height: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .boot-spin {
+        width: 14px;
+        height: 14px;
+        border: 2px solid #ebedf0;
+        border-top-color: #17191c;
+        border-radius: 50%;
+        animation: boot-spin 0.8s linear infinite;
+      }
+      @keyframes boot-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+    </style>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <div class="boot"><span class="boot-spin"></span></div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -168,7 +168,7 @@ function vendorName(r: ReleaseInfo): string {
     </div>
 
     <div
-      v-if="store.releasesLoading"
+      v-if="store.releasesLoading || store.registryLoading"
       class="state"
     >
       <span class="spin" />
@@ -519,6 +519,10 @@ h2 {
 }
 
 .state {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: var(--panel);
   border: 1px dashed var(--border);
   border-radius: var(--radius);

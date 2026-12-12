@@ -325,6 +325,10 @@ h2 {
 }
 
 .empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius);
   padding: 50px 30px;

@@ -71,6 +71,9 @@ export const useAppStore = defineStore("app", {
     releasesLoading: false,
     releasesError: "",
     registryError: "",
+    /** 数据源元数据（发行商 / 大版本）是否在请求中：和包列表分开计时，
+     *  启动时不阻塞界面，但「所有版本」页仍显示加载态而不是空数据 */
+    registryLoading: false,
     filters: {
       vendor: "",
       featureVersion: null,
@@ -264,10 +267,11 @@ export const useAppStore = defineStore("app", {
         });
       }
 
-      await Promise.all([
-        this.refreshLocal(),
-        this.loadRegistryMeta().catch(() => undefined), // 失败不阻塞本地列表
-      ]);
+      // 本地数据（配置 / 平台 / 已安装 JDK）读完即可进入界面；
+      // 数据源元数据走网络，可能耗时数秒甚至重试，放后台加载，
+      // 由「所有版本」页自己显示加载 / 错误态，不再整页白屏等待。
+      await this.refreshLocal();
+      void this.loadRegistryMeta();
     },
 
     /** 从后端重拉设置（体检修复清空失效目录覆盖后同步输入框） */
@@ -307,6 +311,7 @@ export const useAppStore = defineStore("app", {
 
     async loadRegistryMeta() {
       this.registryError = "";
+      this.registryLoading = true;
       try {
         const [distributions, majorVersions] = await Promise.all([
           api.getDistributions(),
@@ -340,10 +345,24 @@ export const useAppStore = defineStore("app", {
         this.registryError = String(e);
         this.log("error", `加载数据源元数据失败: ${e}`);
         return;
+      } finally {
+        this.registryLoading = false;
       }
-      // 默认选中：列表第一个发行商；大版本默认「全部」
+      // 默认选中：优先常见且在当前平台有包的发行商。平台可用发行商
+      // 探测失败时列表不会过滤，bisheng 这类只发 Linux 包的发行商可能
+      // 排在首位，直接选第一个会得到空列表。
       if (!this.filters.vendor && this.distributions.length > 0) {
-        this.filters.vendor = this.distributions[0].apiName;
+        const preferred = [
+          "corretto",
+          "temurin",
+          "zulu",
+          "liberica",
+          "oracle",
+          "microsoft",
+        ];
+        this.filters.vendor =
+          this.distributions.find((d) => preferred.includes(d.apiName))
+            ?.apiName ?? this.distributions[0].apiName;
       }
     },
 

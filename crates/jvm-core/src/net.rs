@@ -36,12 +36,47 @@ pub fn build_client(settings: &Settings) -> Result<reqwest::Client> {
 /// 经 [`api_send`]/[`api_body`] 限时。
 pub const API_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// 元数据请求的瞬时错误重试次数：部分网络环境下 TLS 握手会被对端偶发重置
+/// （如 Windows 的 os error 10054），一次失败就会让启动页直接弹「加载失败」。
+/// 元数据请求都是 GET，重试安全；连接超时不重试（那会成倍放大等待时间）。
+const API_RETRIES: usize = 3;
+
 /// 带响应头超时的请求发送：数据源元数据类请求统一走这里。
 pub async fn api_send(req: reqwest::RequestBuilder) -> Result<reqwest::Response> {
-    tokio::time::timeout(API_TIMEOUT, req.send())
-        .await
-        .map_err(|_| Error::msg(format!("数据源请求超时（{API_TIMEOUT:?} 内未收到响应头）")))?
-        .map_err(Error::from)
+    let mut request = req;
+    let mut attempt = 0;
+    loop {
+        // 保留一份可重发的请求（元数据请求均为 GET，没有流式 body）
+        let retry = request.try_clone();
+        match tokio::time::timeout(API_TIMEOUT, request.send()).await {
+            Ok(Ok(resp)) => return Ok(resp),
+            Ok(Err(err)) => {
+                let Some(retry) = retry.filter(|_| attempt < API_RETRIES && is_transient(&err))
+                else {
+                    return Err(err.into());
+                };
+                attempt += 1;
+                tokio::time::sleep(retry_delay(attempt)).await;
+                request = retry;
+            }
+            Err(_) => {
+                return Err(Error::msg(format!(
+                    "数据源请求超时（{API_TIMEOUT:?} 内未收到响应头）"
+                )))
+            }
+        }
+    }
+}
+
+/// 连接被重置、发送失败这类错误值得立刻重试；HTTP 4xx/5xx 不在此列。
+/// 超时不重试：每次尝试本身已有 30s 超时，重试只会把错误提示拖到几分钟。
+fn is_transient(err: &reqwest::Error) -> bool {
+    err.is_connect() || err.is_request()
+}
+
+/// 300ms / 600ms / 1200ms 的退避，避免连续重试又撞上同一个瞬时问题。
+fn retry_delay(attempt: usize) -> Duration {
+    Duration::from_millis(300 * 2u64.pow(attempt.saturating_sub(1) as u32))
 }
 
 /// 带超时的响应体读取：`resp.json()` / `resp.text()` 等未来值整体限时，
