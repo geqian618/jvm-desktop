@@ -111,6 +111,9 @@ pub struct Store {
     pub distributions: Vec<DistributionInfo>,
     pub major_versions: Vec<MajorVersion>,
     pub all_packages: Vec<Release>,
+    /// 启动或切换数据源后正在拉取发行商/大版本元数据；与 releases_loading
+    /// 一起决定「所有版本」页是否显示加载动画
+    pub registry_loading: bool,
     pub releases_loading: bool,
     pub releases_error: String,
     pub registry_error: String,
@@ -171,6 +174,7 @@ impl Store {
             distributions: Vec::new(),
             major_versions: Vec::new(),
             all_packages: Vec::new(),
+            registry_loading: false,
             releases_loading: false,
             releases_error: String::new(),
             registry_error: String::new(),
@@ -609,6 +613,8 @@ impl Store {
     /// 数据源元信息：发行商 / 大版本，并按当前平台过滤掉没有包的发行商。
     pub fn load_registry_meta(&mut self, cx: &mut Context<Self>) -> Task<()> {
         self.registry_error.clear();
+        self.registry_loading = true;
+        cx.notify();
         let backend = self.backend.clone();
         let (os, arch) = (self.foojay_os(), self.foojay_arch());
         cx.spawn(async move |this, cx| {
@@ -657,6 +663,7 @@ impl Store {
                         }
                     }
                     this.update(cx, |s, cx| {
+                        s.registry_loading = false;
                         let vendors = s.distributions.len();
                         let majors = s.major_versions.len();
                         s.log(
@@ -679,6 +686,7 @@ impl Store {
                 }
                 Err(e) => {
                     this.update(cx, |s, cx| {
+                        s.registry_loading = false;
                         s.registry_error = e.clone();
                         s.log(cx, Level::Error, format!("加载数据源元数据失败: {e}"));
                         cx.notify();

@@ -508,7 +508,7 @@ impl Render for AvailableView {
         let (loading, error, registry_error, maintained_only) = {
             let store = self.store.read(cx);
             (
-                store.releases_loading,
+                store.registry_loading || store.releases_loading,
                 store.releases_error.clone(),
                 store.registry_error.clone(),
                 store.filters.maintained_only,

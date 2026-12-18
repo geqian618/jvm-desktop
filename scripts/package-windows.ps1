@@ -1,4 +1,4 @@
-# 构建 JVM Desktop（gpui 版）Windows 安装包。
+﻿# 构建 JVM Desktop（gpui 版）Windows 安装包。
 # 产物：target/release/bundle/nsis/JVM Desktop_<version>_x64-setup.exe
 param(
     [string]$Version = ""
