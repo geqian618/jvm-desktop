@@ -66,7 +66,8 @@ fn main() {
     );
 
     // shim / 帮助 / 版本都在上面提前退出：这里才为真正的命令起 runtime。
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    // 用多线程运行时：下载按分块并发，需要真正的并行 worker。
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("tokio 运行时初始化失败");
