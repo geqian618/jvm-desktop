@@ -45,8 +45,8 @@ pub struct SwitchOutcome {
 
 /// 切换全局默认版本。
 pub fn switch_to(home: &Home, id: &JdkId, env: &mut dyn UserEnvWriter) -> Result<SwitchOutcome> {
-    // 跨进程串行化整段切换：两个终端同时切换时 default 与 current 不会指向不同版本。
-    let _lock = store::lock_file(&home.root().join("switch.lock"))?;
+    // 全局状态锁内串行化整段切换：两个终端同时切换时 default 与 current 不会指向不同版本
+    let _lock = store::StateLock::acquire(home)?;
     let index = store::load_index(home)?;
     let rec: InstalledJdk = index
         .get(&id.to_string())
@@ -126,7 +126,7 @@ pub fn switch_to(home: &Home, id: &JdkId, env: &mut dyn UserEnvWriter) -> Result
 /// 与 [`switch_to`] 的顺序相反（先摘链接后删 default）：任一步失败都
 /// 不会留下「default 已消失但链接/环境仍指向本工具」的中间态。
 pub fn unset_default(home: &Home, env: &mut dyn UserEnvWriter) -> Result<bool> {
-    let _lock = store::lock_file(&home.root().join("switch.lock"))?;
+    let _lock = store::StateLock::acquire(home)?;
     if store::read_default(home)?.is_none() {
         return Ok(false);
     }

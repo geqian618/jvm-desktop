@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
@@ -213,21 +213,45 @@ fn resource_lock(home: &Home, name: &str) -> Result<FileLock> {
     lock_file(&home.root().join(name))
 }
 
+/// 全部状态（setting.json / index.json / projects.json / default / current
+/// 链接）共用同一把锁：每个文件都是整文件覆盖写，一次操作又可能跨文件，
+/// 按文件分锁会让跨文件不变量（如「卸载不与绑定并发」）必须同时持两把锁
+/// 并固定顺序，反而更容易死锁。
+static STATE_LOCK: Mutex<()> = Mutex::new(());
+
+/// 全局状态锁守卫：进程内互斥 + 跨进程文件锁。
+///
+/// 不可重入：持锁期间只能调用不带锁的读/写函数（`load_*` / `save_*` /
+/// `write_default`），不能再调 `update_*`，否则自锁死。
+#[derive(Debug)]
+pub struct StateLock {
+    _guard: MutexGuard<'static, ()>,
+    _file: FileLock,
+}
+
+impl StateLock {
+    pub fn acquire(home: &Home) -> Result<Self> {
+        let guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let file = resource_lock(home, "state.lock")?;
+        Ok(StateLock {
+            _guard: guard,
+            _file: file,
+        })
+    }
+}
+
 pub fn save_settings(home: &Home, settings: &Settings) -> Result<()> {
     save_json(&home.settings_file(), settings)
 }
 
-/// setting.json 同样是整文件覆盖式保存：所有「重读 → 修改 → 写回」必须经
-/// [`update_settings`] 在进程内锁与跨进程文件锁内串行执行，并返回写盘后的
-/// 最新设置供调用方同步内存快照（避免陈旧快照覆盖另一侧的改动）。
-static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
-
+/// setting.json 是整文件覆盖式保存：所有「重读 → 修改 → 写回」必须经
+/// [`update_settings`] 在全局状态锁内串行执行，并返回写盘后的最新设置供
+/// 调用方同步内存快照（避免陈旧快照覆盖另一侧的改动）。
 pub fn update_settings<T>(
     home: &Home,
     mutate: impl FnOnce(&mut Settings) -> Result<T>,
 ) -> Result<(Settings, T)> {
-    let _guard = SETTINGS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _flock = resource_lock(home, "setting.json.lock")?;
+    let _lock = StateLock::acquire(home)?;
     let mut settings = load_settings(home)?;
     let before = settings.clone();
     let out = mutate(&mut settings)?;
@@ -439,16 +463,12 @@ pub fn save_index(home: &Home, index: &Index) -> Result<()> {
 
 /// index.json 是整文件覆盖式保存：并发安装/卸载若各自持旧快照回写，
 /// 后写者会抹掉先写者的登记（lost update），因此所有「重读 → 修改 →
-/// 写回」必须经 [`update_index`] 在全局锁内串行执行。
-static INDEX_LOCK: Mutex<()> = Mutex::new(());
-
-/// 在全局锁内重新加载索引、执行 `mutate` 并整体写回。
+/// 写回」必须经 [`update_index`] 在全局状态锁内串行执行。
 ///
 /// 调用方不得缓存 `Index` 快照后自行 `save_index`——那会绕过锁，
-/// 重新引入丢失更新。
+/// 重新引入丢失更新（持 [`StateLock`] 的调用方除外）。
 pub fn update_index<T>(home: &Home, mutate: impl FnOnce(&mut Index) -> Result<T>) -> Result<T> {
-    let _guard = INDEX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _flock = resource_lock(home, "index.json.lock")?;
+    let _lock = StateLock::acquire(home)?;
     let mut index = load_index(home)?;
     let out = mutate(&mut index)?;
     save_index(home, &index)?;
@@ -534,17 +554,15 @@ pub fn save_projects(home: &Home, projects: &Projects) -> Result<()> {
 }
 
 /// projects.json 与 index.json 一样是整文件覆盖式保存：所有「重读 → 修改
-/// → 写回」必须经 [`update_projects`] 在全局锁内串行执行，否则 resolve 的
-/// last_used_at 刷新与 bind/unbind 并发时会互相覆盖（lost update）。
-static PROJECTS_LOCK: Mutex<()> = Mutex::new(());
-
-/// 在全局锁内重新加载 projects、执行 `mutate` 并整体写回。
+/// → 写回」必须经 [`update_projects`] 在全局状态锁内串行执行，否则 resolve
+/// 的 last_used_at 刷新与 bind/unbind 并发时会互相覆盖（lost update）。
+///
+/// 在全局状态锁内重新加载 projects、执行 `mutate` 并整体写回。
 pub fn update_projects<T>(
     home: &Home,
     mutate: impl FnOnce(&mut Projects) -> Result<T>,
 ) -> Result<T> {
-    let _guard = PROJECTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _flock = resource_lock(home, "projects.json.lock")?;
+    let _lock = StateLock::acquire(home)?;
     let mut projects = load_projects(home)?;
     let out = mutate(&mut projects)?;
     save_projects(home, &projects)?;
@@ -652,6 +670,47 @@ mod tests {
         assert!(!waiter.is_finished(), "持锁期间等待者应阻塞");
         drop(held);
         assert!(waiter.join().unwrap(), "释放后等待者应拿到锁");
+    }
+
+    #[test]
+    fn shared_state_lock_serializes_settings_and_index_writers() {
+        // 合并成单把锁后：写不同文件的线程同样串行，且都不丢更新；
+        // 若锁内误嵌套了 update_*，这里会按 30s 等锁超时暴露出来。
+        let (_d, home) = tmp_home("mixed");
+        let settings_home = home.clone();
+        let index_home = home.clone();
+        let settings_writer = std::thread::spawn(move || {
+            for i in 0..20 {
+                update_settings(&settings_home, |s| {
+                    s.proxy = format!("p{i}");
+                    Ok(())
+                })
+                .unwrap();
+            }
+        });
+        let index_writer = std::thread::spawn(move || {
+            for i in 0..20 {
+                update_index(&index_home, |index| {
+                    index.upsert(InstalledJdk {
+                        id: format!("vendor{i}@17.0.{i}+1"),
+                        name: format!("vendor{i}_17.0.{i}_1"),
+                        vendor: format!("vendor{i}"),
+                        version: format!("17.0.{i}+1"),
+                        feature: 17,
+                        lts: true,
+                        dir: format!("vendor{i}_17.0.{i}_1"),
+                        java_version_output: String::new(),
+                        installed_at: "t".into(),
+                    });
+                    Ok(())
+                })
+                .unwrap();
+            }
+        });
+        settings_writer.join().unwrap();
+        index_writer.join().unwrap();
+        assert_eq!(load_settings(&home).unwrap().proxy, "p19");
+        assert_eq!(load_index(&home).unwrap().installed.len(), 20);
     }
 
     #[test]

@@ -349,8 +349,11 @@ pub fn use_dir_with(
 
 /// 卸载：守卫（默认/被绑定拒绝）→ 删目录 → 删索引。
 pub fn uninstall(home: &Home, id: &JdkId) -> Result<()> {
+    // 守卫、删目录、摘索引在同一临界区内完成：期间另一进程无法为该
+    // 版本登记或绑定项目，不会留下指向已删目录的引用。
+    let _lock = store::StateLock::acquire(home)?;
     switcher::ensure_uninstallable(home, id)?;
-    let index = store::load_index(home)?;
+    let mut index = store::load_index(home)?;
     let rec = index
         .get(&id.to_string())
         .ok_or_else(|| Error::NotFound(id.to_string()))?
@@ -360,11 +363,8 @@ pub fn uninstall(home: &Home, id: &JdkId) -> Result<()> {
     if dir.exists() {
         std::fs::remove_dir_all(&dir)?;
     }
-    // 锁内重读-移除-写回，避免与并发安装/登记互相覆盖
-    store::update_index(home, |index| {
-        index.remove(&id.to_string());
-        Ok(())
-    })?;
+    index.remove(&id.to_string());
+    store::save_index(home, &index)?;
     Ok(())
 }
 
