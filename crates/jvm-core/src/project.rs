@@ -58,7 +58,7 @@ pub fn resolve(start: &Path, home: &Home) -> Option<Resolution> {
                 let path = entry.path.clone();
                 let stale = chrono::DateTime::parse_from_rfc3339(&entry.last_used_at)
                     .map(|t| {
-                        chrono::Utc::now().signed_duration_since(t) > chrono::Duration::hours(1)
+                        chrono::Utc::now().signed_duration_since(t) > chrono::Duration::minutes(1)
                     })
                     .unwrap_or(true);
                 if stale {
@@ -70,7 +70,7 @@ pub fn resolve(start: &Path, home: &Home) -> Option<Resolution> {
                         let stale = chrono::DateTime::parse_from_rfc3339(&e.last_used_at)
                             .map(|t| {
                                 chrono::Utc::now().signed_duration_since(t)
-                                    > chrono::Duration::hours(1)
+                                    > chrono::Duration::minutes(1)
                             })
                             .unwrap_or(true);
                         if stale {
