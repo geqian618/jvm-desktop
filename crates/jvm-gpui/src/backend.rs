@@ -634,7 +634,21 @@ impl Backend {
                 .downloads()
                 .join(archive_filename(&release.id(), &plan.archive_type));
             if !archive_path.exists() {
-                self.emit_stage(&task_id, Stage::Download, "");
+                // 续传时按断点进度起报：进度条直接停在中断时的位置，
+                // 速度估算以断点为基线，只计本次网络新增字节
+                let (done, total) =
+                    jvm_core::downloader::part_progress(&archive_path).unwrap_or((0, 0));
+                let _ = self.progress_tx.send(InstallProgress {
+                    task_id: task_id.clone(),
+                    stage: Stage::Download,
+                    downloaded: done,
+                    percent: if total > 0 {
+                        done as f64 / total as f64 * 100.0
+                    } else {
+                        0.0
+                    },
+                    message: String::new(),
+                });
             } else {
                 self.log(
                     Level::Info,

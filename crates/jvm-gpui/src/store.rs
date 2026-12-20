@@ -35,10 +35,35 @@ pub struct InstallState {
 }
 
 /// 每个下载任务的速度估算状态：样本窗口 + 每秒才刷新一次的显示值
+#[derive(Default)]
 struct SpeedTracker {
     samples: VecDeque<(u64, u64)>,
     display: f64,
     last_calc: u64,
+}
+
+impl SpeedTracker {
+    /// 记录一次进度样本，返回显示速度（每秒最多重算一次）。
+    /// 0 字节样本不计入：阶段切换会先发一条空进度，续传的首个真实进度
+    /// 直接跳到断点位置，差额会被误算成瞬时下载量。
+    fn sample(&mut self, now: u64, downloaded: u64) -> f64 {
+        if downloaded == 0 {
+            return self.display;
+        }
+        self.samples.push_back((now, downloaded));
+        while self.samples.len() > 2 && now - self.samples[0].0 > 5000 {
+            self.samples.pop_front();
+        }
+        if now - self.last_calc >= 1000 {
+            self.last_calc = now;
+            let (first_ts, first_downloaded) = self.samples[0];
+            if now > first_ts && downloaded >= first_downloaded {
+                self.display = ((downloaded - first_downloaded) as f64 * 1000.0)
+                    / (now - first_ts) as f64;
+            }
+        }
+        self.display
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -849,25 +874,11 @@ impl Store {
             // 好几次。样本按事件收集（保准确），但显示值每 1s 才按最近 5s
             // 的滑动窗口重算一次——数字 1 秒最多变一次，数值是真实平均速率。
             // 重连空档期没有事件，恢复后首个样本按真实时间差计入，不含水分。
-            let now = now_millis();
-            let tracker = self.speed_trackers.entry(task_id.clone()).or_insert(SpeedTracker {
-                samples: VecDeque::new(),
-                display: 0.0,
-                last_calc: 0,
-            });
-            tracker.samples.push_back((now, progress.downloaded));
-            while tracker.samples.len() > 2 && now - tracker.samples[0].0 > 5000 {
-                tracker.samples.pop_front();
-            }
-            if now - tracker.last_calc >= 1000 {
-                tracker.last_calc = now;
-                let (first_ts, first_downloaded) = tracker.samples[0];
-                if now > first_ts && progress.downloaded >= first_downloaded {
-                    tracker.display = ((progress.downloaded - first_downloaded) as f64 * 1000.0)
-                        / (now - first_ts) as f64;
-                }
-            }
-            let speed = tracker.display;
+            let speed = self
+                .speed_trackers
+                .entry(task_id.clone())
+                .or_default()
+                .sample(now_millis(), progress.downloaded);
             self.install_states.insert(
                 task_id,
                 InstallState {
@@ -1363,6 +1374,20 @@ mod tests {
         assert_eq!(compare_versions("9223372036854775807", "1"), std::cmp::Ordering::Greater);
         assert_eq!(compare_versions("9223372036854775808", "1"), std::cmp::Ordering::Less);
         assert_eq!(compare_versions("99999999999999999999", "1"), std::cmp::Ordering::Less);
+    }
+
+    #[test]
+    fn speed_ignores_resume_offset_as_traffic() {
+        let mut t = SpeedTracker::default();
+        // 阶段切换的空进度、续传首个跳到断点位置的进度都不产生速度
+        assert_eq!(t.sample(1_000, 0), 0.0);
+        assert_eq!(t.sample(2_000, 500_000_000), 0.0);
+        // 只按本次真实接收的增量计速
+        let speed = t.sample(3_000, 501_000_000);
+        assert!((speed - 1_000_000.0).abs() < 1.0, "实际速度 {speed}");
+        // 断点样本滑出窗口后仍然只按网络增量计速
+        let speed = t.sample(9_000, 507_000_000);
+        assert!((speed - 1_000_000.0).abs() < 1.0, "实际速度 {speed}");
     }
 
     #[test]
