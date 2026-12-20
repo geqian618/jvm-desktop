@@ -10,7 +10,7 @@ use gpui::{
     Subscription, Window,
 };
 use jvm_core::health::HealthIssue;
-use jvm_core::store::{builtin_presets, RegistryPreset, Settings};
+use jvm_core::store::{self, RegistryPreset, Settings};
 
 use crate::backend::{Backend, Level, PathDefaults};
 use crate::i18n;
@@ -104,7 +104,8 @@ fn language_options() -> Vec<(String, String)> {
 }
 
 /// 保存数据源编辑器（原版 `saveSourceEditor`）：`index` 为 `None` 时是新建。
-/// 出错时返回提示文案的键；新建成功时返回写进日志的名称。
+/// 规则统一在 `jvm-core::store::apply_source_edit` 里，这里只映射错误文案键；
+/// 新建成功时返回写进日志的名称。
 fn save_source(
     presets: &mut Vec<RegistryPreset>,
     registry: &mut String,
@@ -112,71 +113,11 @@ fn save_source(
     name: &str,
     url: &str,
 ) -> Result<Option<String>, &'static str> {
-    let mut name = name.trim().to_string();
-    let mut url = url.trim().trim_end_matches('/').to_string();
-    if let Some(index) = index.filter(|_| name.is_empty() || url.is_empty()) {
-        // 内置预设留空 → 按当前名称或地址认出出厂定义并回退；
-        // 自定义预设与身份不明的内置预设仍提示必填
-        fn strip(s: &str) -> &str {
-            s.trim_end_matches('/')
-        }
-        if let Some(factory) = presets
-            .get(index)
-            .filter(|current| current.built_in)
-            .and_then(|current| {
-                builtin_presets().into_iter().find(|factory| {
-                    factory.name.trim().to_lowercase()
-                        == current.name.trim().to_lowercase()
-                        || strip(&factory.url) == strip(&current.url)
-                })
-            })
-        {
-            if name.is_empty() {
-                name = factory.name;
-            }
-            if url.is_empty() {
-                url = factory.url;
-            }
-        }
-    }
-    if name.is_empty() || url.is_empty() {
-        return Err("settings.sourceNeeded");
-    }
-    let lower = url.to_lowercase();
-    if !lower.starts_with("http://") && !lower.starts_with("https://") {
-        return Err("settings.sourceUrlInvalid");
-    }
-    if presets
-        .iter()
-        .enumerate()
-        .any(|(ix, preset)| Some(ix) != index && preset.url == url)
-    {
-        return Err("settings.sourceExists");
-    }
-    match index {
-        None => {
-            // 与 CLI `jvm config registry` 语义一致：默认只入列不启用
-            presets.push(RegistryPreset {
-                name: name.clone(),
-                url,
-                built_in: false,
-            });
-            Ok(Some(name))
-        }
-        Some(ix) => {
-            let Some(preset) = presets.get_mut(ix) else {
-                return Ok(None);
-            };
-            // 改的是当前使用的源：当前地址跟着改
-            let selected = *registry == preset.url;
-            preset.name = name;
-            preset.url = url;
-            if selected {
-                registry.clone_from(&preset.url);
-            }
-            Ok(None)
-        }
-    }
+    store::apply_source_edit(presets, registry, index, name, url).map_err(|e| match e {
+        store::SourceFormError::Needed => "settings.sourceNeeded",
+        store::SourceFormError::UrlInvalid => "settings.sourceUrlInvalid",
+        store::SourceFormError::Duplicate { .. } => "settings.sourceExists",
+    })
 }
 
 /// 设置页的输入框：可选等宽、只读。
@@ -670,14 +611,13 @@ impl SettingsView {
         let name = self.source_name.read(cx).text().to_string();
         let url = self.source_url.read(cx).text().to_string();
         let mut next = config.clone();
-        let result = save_source(
+        let added = match save_source(
             &mut next.registry_presets,
             &mut next.registry,
             index,
             &name,
             &url,
-        );
-        let added = match result {
+        ) {
             Err(key) => {
                 self.source_error = i18n::t(cx, key);
                 cx.notify();
@@ -1213,6 +1153,7 @@ impl Render for SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jvm_core::store::builtin_presets;
 
     #[test]
     fn source_editor_validates_like_the_vue_form() {

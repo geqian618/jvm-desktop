@@ -62,7 +62,8 @@ pub fn run_shim(home: &Home, tool: &str) -> i32 {
             // 变量保持一致，方便子进程定位 JDK 集合。
             std::env::set_var("JAVA_HOME", &jdk_home);
             std::env::set_var("JVM_HOME", home.root());
-            let args: Vec<String> = std::env::args().skip(1).collect();
+            // args_os：Unix 文件名参数可以是非 UTF-8，args() 会 panic
+            let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
             forward(&bin, &args)
         }
         Err(e) => {
@@ -72,7 +73,7 @@ pub fn run_shim(home: &Home, tool: &str) -> i32 {
     }
 }
 
-fn forward(bin: &Path, args: &[String]) -> i32 {
+fn forward(bin: &Path, args: &[std::ffi::OsString]) -> i32 {
     let mut cmd = std::process::Command::new(bin);
     cmd.args(args);
     #[cfg(unix)]

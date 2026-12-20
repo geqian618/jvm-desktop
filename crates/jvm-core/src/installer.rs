@@ -7,7 +7,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
+#[cfg(test)]
 use crate::home::Home;
+#[cfg(test)]
 use crate::model::JdkId;
 
 /// 验证超时：损坏的二进制可能挂死，超时即判定失败。

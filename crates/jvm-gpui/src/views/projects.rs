@@ -574,6 +574,8 @@ impl Render for ProjectsView {
                             .child(
                                 Button::new("pick", i18n::t(cx, "projects.pick"))
                                     .small()
+                                    // 与右侧输入框等高：行高 + 上下内边距 6×2 + 边框 1×2
+                                    .height(f32::from(window.line_height()) + 14.0)
                                     .on_click(cx.listener(Self::pick)),
                             )
                             // `.grow { flex: 1; min-width: 200px }`

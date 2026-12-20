@@ -26,6 +26,8 @@ pub struct Button {
     kind: ButtonKind,
     /// (上下, 左右) 内边距；默认 `5px 14px`，`.btn-sm` 为 `4px 10px`
     padding: (f32, f32),
+    /// 固定高度（与同行输入框对齐时用）；`None` 时由内边距与文字行高决定
+    height: Option<f32>,
     font_size: f32,
     disabled: bool,
     focus_handle: Option<FocusHandle>,
@@ -41,6 +43,7 @@ impl Button {
             label: label.into(),
             kind: ButtonKind::Ghost,
             padding: (5.0, 14.0),
+            height: None,
             font_size: 12.0,
             disabled: false,
             focus_handle: None,
@@ -62,6 +65,12 @@ impl Button {
 
     pub fn padding(mut self, vertical: f32, horizontal: f32) -> Self {
         self.padding = (vertical, horizontal);
+        self
+    }
+
+    /// 固定高度：与同行输入框（行高 + 上下内边距 + 边框）等高时用。
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = Some(height);
         self
     }
 
@@ -99,7 +108,7 @@ impl IntoElement for Button {
 
     fn into_element(self) -> Self::Element {
         let (pad_y, pad_x) = self.padding;
-        let base = div()
+        let mut base = div()
             .id(self.id)
             .flex()
             .flex_none()
@@ -112,6 +121,9 @@ impl IntoElement for Button {
             .rounded(px(theme::RADIUS))
             .text(self.font_size)
             .whitespace_nowrap();
+        if let Some(height) = self.height {
+            base = base.h(px(height));
+        }
         let hoverable = !self.disabled;
         let element = match self.kind {
             ButtonKind::Primary => base

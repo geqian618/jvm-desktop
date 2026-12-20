@@ -174,13 +174,14 @@ pub fn apply(store: &mut Store, cx: &mut Context<Store>) {
             .collect();
     }
     if let Some(packages) = fixture.all_packages {
-        store.all_packages = packages.iter().filter_map(to_release).collect();
+        let mut releases: Vec<Release> = packages.iter().filter_map(to_release).collect();
         // `directlyDownloadable` 由前端回传：列表里标了不可直下的包，去掉用于按 id 补全直链的 info_uri
-        for (release, info) in store.all_packages.iter_mut().zip(&packages) {
+        for (release, info) in releases.iter_mut().zip(&packages) {
             if !info.directly_downloadable {
                 release.package.info_uri = None;
             }
         }
+        store.all_packages = std::sync::Arc::new(releases);
     }
     if let Some(ids) = fixture.downloaded_ids {
         store.downloaded_ids = ids;

@@ -111,8 +111,8 @@ struct CachedMeta {
 }
 
 pub struct Backend {
-    /// 包列表缓存：key = registry|distribution|os|arch|archive|proxy
-    pkg_cache: Mutex<HashMap<String, (Instant, Vec<Release>)>>,
+    /// 包列表缓存：key = registry|distribution|os|arch|archive|proxy|api_key
+    pkg_cache: Mutex<HashMap<String, (Instant, Arc<Vec<Release>>)>>,
     meta_cache: Mutex<HashMap<String, (Instant, CachedMeta)>>,
     /// 安装/下载任务取消开关：key = taskId（即 release id）
     cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
@@ -218,13 +218,16 @@ impl Backend {
     pub fn save_config(&self, config: Settings) -> Result<(), String> {
         let home = home()?;
         let last = self.last_settings.lock().unwrap().clone();
-        let disk = store::load_settings(&home).map_err(estr)?;
-        // 磁盘内容与界面上次读取的快照不一致 → 期间有 CLI 等外部写入：
-        // 数据源字段以磁盘为准（CLI 的注册/切换不被陈旧快照抹掉），
-        // 其余字段以界面为准；无并发写入时整体采用界面对象。
-        let external_write = last.as_ref() != Some(&disk);
-        let merged = store::merge_settings(config, &disk, external_write);
-        store::save_settings(&home, &merged).map_err(estr)?;
+        // 读盘 → 合并 → 写盘在跨进程锁内完成：磁盘内容与界面上次读取的
+        // 快照不一致说明期间有 CLI 等外部写入，数据源字段以磁盘为准，其余
+        // 字段以界面为准；无并发写入时整体采用界面对象。
+        let (_, (merged, external_write)) = store::update_settings(&home, |disk| {
+            let external_write = last.as_ref() != Some(&*disk);
+            let merged = store::merge_settings(config, disk, external_write);
+            *disk = merged.clone();
+            Ok((merged, external_write))
+        })
+        .map_err(estr)?;
         *self.last_settings.lock().unwrap() = Some(merged.clone());
         // 关键变更记入文件日志便于排查（不记录 API Key 等敏感字段）。
         tracing::info!(
@@ -307,16 +310,20 @@ impl Backend {
             .await?;
         // 必须 insert 新条目（并重置时间戳）：只 get_mut 更新已存在条目时，
         // 首次调用后缓存里永远没有这个 key，缓存形同虚设。
-        self.meta_cache.lock().unwrap().insert(
-            key,
-            (
-                Instant::now(),
-                CachedMeta {
-                    distributions: list.clone(),
-                    majors: Vec::new(),
-                },
-            ),
-        );
+        {
+            let mut cache = self.meta_cache.lock().unwrap();
+            cache.retain(|_, (at, _)| at.elapsed() < CACHE_TTL);
+            cache.insert(
+                key,
+                (
+                    Instant::now(),
+                    CachedMeta {
+                        distributions: list.clone(),
+                        majors: Vec::new(),
+                    },
+                ),
+            );
+        }
         Ok(list)
     }
 
@@ -343,16 +350,20 @@ impl Backend {
             })
             .await?;
         // 同 distributions：insert 新条目并重置时间戳。
-        self.meta_cache.lock().unwrap().insert(
-            key,
-            (
-                Instant::now(),
-                CachedMeta {
-                    distributions: Vec::new(),
-                    majors: list.clone(),
-                },
-            ),
-        );
+        {
+            let mut cache = self.meta_cache.lock().unwrap();
+            cache.retain(|_, (at, _)| at.elapsed() < CACHE_TTL);
+            cache.insert(
+                key,
+                (
+                    Instant::now(),
+                    CachedMeta {
+                        distributions: Vec::new(),
+                        majors: list.clone(),
+                    },
+                ),
+            );
+        }
         Ok(list)
     }
 
@@ -388,16 +399,22 @@ impl Backend {
         os: String,
         arch: String,
         archive: String,
-    ) -> Result<Vec<Release>, String> {
+    ) -> Result<Arc<Vec<Release>>, String> {
         let home = home()?;
         let settings = store::load_settings(&home).map_err(estr)?;
         let key = format!(
-            "{}|{}|{}|{}|{}|{}",
-            settings.registry, distribution, os, arch, archive, settings.proxy
+            "{}|{}|{}|{}|{}|{}|{}",
+            settings.registry,
+            distribution,
+            os,
+            arch,
+            archive,
+            settings.proxy,
+            settings.source_api_key
         );
         if let Some((at, list)) = self.pkg_cache.lock().unwrap().get(&key) {
             if at.elapsed() < CACHE_TTL {
-                return Ok(list.clone());
+                return Ok(Arc::clone(list));
             }
         }
         let start = Instant::now();
@@ -419,10 +436,12 @@ impl Backend {
             elapsed = ?start.elapsed(),
             "已加载发行版包列表"
         );
-        self.pkg_cache
-            .lock()
-            .unwrap()
-            .insert(key, (Instant::now(), list.clone()));
+        let list = Arc::new(list);
+        {
+            let mut cache = self.pkg_cache.lock().unwrap();
+            cache.retain(|_, (at, _)| at.elapsed() < CACHE_TTL);
+            cache.insert(key, (Instant::now(), Arc::clone(&list)));
+        }
         self.log(
             Level::Info,
             format!(
@@ -438,25 +457,23 @@ impl Backend {
     /// 扫描 + 索引匹配（同步重 IO：目录遍历与可能的 java -version 子进程）。
     fn build_local_jdks(home: &Home) -> Result<Vec<LocalJdk>, String> {
         let found = scan::scan_local(home);
+        let index = store::load_index(home).unwrap_or_default();
 
         let current_key = store::read_default(home).ok().flatten().and_then(|id| {
-            store::load_index(home)
-                .ok()?
+            index
                 .get(&id.to_string())
                 .map(|rec| store::path_key(&store::resolve_dir(home, &rec.dir)))
         });
 
         // 规范化路径 → 索引记录（id 供界面判断项目关联占用，日期供列表展示）
-        let index_by_path: HashMap<String, (String, Option<String>)> =
-            store::load_index(home)
-                .unwrap_or_default()
-                .installed
-                .iter()
-                .map(|rec| {
-                    let key = store::path_key(&store::resolve_dir(home, &rec.dir));
-                    (key, (rec.id.clone(), rec.installed_date()))
-                })
-                .collect();
+        let index_by_path: HashMap<String, (String, Option<String>)> = index
+            .installed
+            .iter()
+            .map(|rec| {
+                let key = store::path_key(&store::resolve_dir(home, &rec.dir));
+                (key, (rec.id.clone(), rec.installed_date()))
+            })
+            .collect();
 
         Ok(found
             .into_iter()

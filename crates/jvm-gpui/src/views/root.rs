@@ -60,10 +60,14 @@ enum ToastPhase {
 
 /// 应用图标（标题栏左上角的 logo）。
 fn logo() -> std::sync::Arc<gpui::Image> {
-    std::sync::Arc::new(gpui::Image::from_bytes(
-        gpui::ImageFormat::Png,
-        include_bytes!("../../resources/icon.png").to_vec(),
-    ))
+    static LOGO: std::sync::OnceLock<std::sync::Arc<gpui::Image>> = std::sync::OnceLock::new();
+    LOGO.get_or_init(|| {
+        std::sync::Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            include_bytes!("../../resources/icon.png").to_vec(),
+        ))
+    })
+    .clone()
 }
 
 /// 弹窗类型图标及其配色：(图标, 前景色, 背景色 = 12% 左右的同色浅底)。
@@ -224,8 +228,20 @@ impl Root {
                 this.store_changed(&store, window, cx)
             }),
             // 退出前同步落盘一次，最后 300ms 内的调整不会丢
-            cx.on_app_quit(|this, _| {
+            cx.on_app_quit(|this, cx| {
                 this.save_window_state();
+                // 设置修改在 600ms 防抖窗口内关窗口：同步补写一次，避免丢失
+                let (dirty, config, backend) = {
+                    let store = this.store.read(cx);
+                    (store.config_dirty, store.config.clone(), store.backend().clone())
+                };
+                if dirty {
+                    if let Some(config) = config {
+                        if let Err(e) = backend.save_config(config) {
+                            tracing::warn!("退出前保存设置失败: {e}");
+                        }
+                    }
+                }
                 async {}
             }),
         ];

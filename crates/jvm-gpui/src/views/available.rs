@@ -234,14 +234,15 @@ impl AvailableView {
         cx.notify();
     }
 
-    /// 当前筛选下的包：store 已按版本降序排好，这里只叠加支持类型筛选。
-    fn releases(&self, cx: &App) -> Vec<Release> {
-        let support = self.support_type.to_lowercase();
-        self.store
-            .read(cx)
-            .releases()
+    /// 当前筛选下的包下标：store 已按版本降序排好，这里只叠加支持类型筛选。
+    fn release_indices(&self, cx: &App) -> Vec<usize> {
+        let support = self.support_type.as_str();
+        let store = self.store.read(cx);
+        let packages = &store.all_packages;
+        store
+            .release_order()
             .into_iter()
-            .filter(|release| support.is_empty() || release.term.to_lowercase() == support)
+            .filter(|&i| support.is_empty() || packages[i].term.eq_ignore_ascii_case(support))
             .collect()
     }
 
@@ -514,8 +515,8 @@ impl Render for AvailableView {
                 store.filters.maintained_only,
             )
         };
-        let releases = self.releases(cx);
-        let count = releases.len();
+        let order = self.release_indices(cx);
+        let count = order.len();
         let count_text = count.to_string();
 
         let banner = (!registry_error.is_empty()).then(|| {
@@ -609,12 +610,18 @@ impl Render for AvailableView {
                 4,
                 f32::from(window.viewport_size().height),
             );
-            let rows: Vec<_> = releases
+            let packages = {
+                let store = self.store.read(cx);
+                std::sync::Arc::clone(&store.all_packages)
+            };
+            let rows: Vec<_> = order
                 .iter()
                 .enumerate()
                 .skip(visible.start)
                 .take(visible.end - visible.start)
-                .map(|(ix, release)| self.row(ix, ix + 1 == count, release, &widths, cx))
+                .map(|(row_ix, &pkg_ix)| {
+                    self.row(row_ix, row_ix + 1 == count, &packages[pkg_ix], &widths, cx)
+                })
                 .collect();
             div()
                 .flex()

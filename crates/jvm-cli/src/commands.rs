@@ -9,8 +9,8 @@ use jvm_core::downloader::ProgressFn;
 use jvm_core::flow;
 use jvm_core::installer;
 use jvm_core::source::{from_settings, PkgQuery, FOOJAY_BASE};
-use jvm_core::store::{RegistryPreset, Settings};
-use jvm_core::{project, shim, store, switcher, Home, Result};
+use jvm_core::store::{self, apply_source_edit, preset_matches, same_source, Settings};
+use jvm_core::{project, shim, switcher, Home, Result};
 
 use crate::ui;
 
@@ -738,7 +738,7 @@ fn print_home(home: &Home) -> Result<()> {
 /// 一个打不通的源会让后续 list-remote/install 全部失败；校验失败不落盘
 /// （--force 跳过校验）。
 async fn config(home: &Home, cmd: Option<ConfigCmd>) -> Result<()> {
-    let mut settings = store::load_settings(home)?;
+    let settings = store::load_settings(home)?;
     match cmd {
         None | Some(ConfigCmd::List) => registry_list(&settings),
         Some(ConfigCmd::Registry {
@@ -746,17 +746,17 @@ async fn config(home: &Home, cmd: Option<ConfigCmd>) -> Result<()> {
             name,
             default,
             force,
-        }) => registry_add(&mut settings, home, url, name, default, force).await,
+        }) => registry_add(&settings, home, url, name, default, force).await,
         Some(ConfigCmd::Use { target, force }) => {
-            registry_use(&mut settings, home, target, force).await
+            registry_use(&settings, home, target, force).await
         }
         Some(ConfigCmd::Edit {
             name,
             new_name,
             new_url,
             force,
-        }) => registry_edit(&mut settings, home, name, new_name, new_url, force).await,
-        Some(ConfigCmd::Remove { name }) => registry_remove(&mut settings, home, name),
+        }) => registry_edit(&settings, home, name, new_name, new_url, force).await,
+        Some(ConfigCmd::Remove { name }) => registry_remove(home, name),
     }
 }
 
@@ -797,63 +797,77 @@ fn registry_list(settings: &Settings) -> Result<()> {
     Ok(())
 }
 
+/// 把共用的数据源表单错误映射为 CLI 的中文提示。
+fn preset_err(e: store::SourceFormError, url: &str, needed: &str) -> jvm_core::Error {
+    match e {
+        store::SourceFormError::Needed => jvm_core::Error::msg(needed),
+        store::SourceFormError::UrlInvalid => {
+            jvm_core::Error::msg(format!("URL 需以 http:// 或 https:// 开头: {url}"))
+        }
+        store::SourceFormError::Duplicate { name, url } => {
+            jvm_core::Error::msg(format!("该 URL 已在预设中: {name}（{url}）"))
+        }
+    }
+}
+
 /// 注册数据源（对齐 GUI「添加数据源」：起名 → 校验 → 入列预设）。
 /// 默认只入列不启用；`set_default` 时同时切换当前源。
 /// URL 不得与现有预设重复；自定义预设可被 remove 删除。
 async fn registry_add(
-    settings: &mut Settings,
+    settings: &Settings,
     home: &Home,
     url: String,
     name: String,
     set_default: bool,
     force: bool,
 ) -> Result<()> {
-    let name = name.trim();
-    let url = url.trim().trim_end_matches('/');
-    if name.is_empty() || url.is_empty() {
-        return Err(jvm_core::Error::msg("数据源需要名称与 URL"));
-    }
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err(jvm_core::Error::msg(format!(
-            "URL 需以 http:// 或 https:// 开头: {url}"
-        )));
-    }
-    if let Some(p) = settings
+    // 与 GUI 共用同一套校验/归一化：先在副本上求出最终预设
+    let mut preview = settings.clone();
+    apply_source_edit(
+        &mut preview.registry_presets,
+        &mut preview.registry,
+        None,
+        &name,
+        &url,
+    )
+    .map_err(|e| preset_err(e, &url, "数据源需要名称与 URL"))?;
+    let preset = preview
         .registry_presets
-        .iter()
-        .find(|p| same_source(&p.url, url))
-    {
-        return Err(jvm_core::Error::msg(format!(
-            "该 URL 已在预设中: {}（{}）",
-            p.name, p.url
-        )));
-    }
+        .last()
+        .cloned()
+        .ok_or_else(|| jvm_core::Error::msg("数据源预设为空"))?;
+    let (name, url) = (preset.name.as_str(), preset.url.as_str());
 
-    // 可达性校验：临时把新 URL 填进注册表字段构建源，失败不落盘。
-    let saved_registry = std::mem::replace(&mut settings.registry, url.to_string());
-    let source = from_settings(settings)?;
+    // 可达性校验：用候选 URL 构造临时配置建源，失败不落盘。
+    let mut probe = settings.clone();
+    probe.registry = url.to_string();
+    let source = from_settings(&probe)?;
     if !force {
         println!("校验数据源（{}）…", ui::dim(source.spec_name()));
         match source.distributions().await {
             Ok(list) => println!("可达，{} 个发行版元信息", list.len()),
             Err(e) => {
-                settings.registry = saved_registry;
                 return Err(jvm_core::Error::msg(format!(
                     "数据源不可达: {e}；确认 URL 与网络后重试，或加 --force 跳过校验"
                 )));
             }
         }
     }
-    // 默认只入列预设不动当前源；--default 时保留上面换上的新 URL
-    if !set_default {
-        settings.registry = saved_registry;
-    }
-    settings.registry_presets.push(RegistryPreset {
-        name: name.to_string(),
-        url: url.to_string(),
-        built_in: false,
-    });
-    store::save_settings(home, settings)?;
+    store::update_settings(home, |s| {
+        // 锁内重新校验并应用（校验期间另一写者可能已注册同一 URL）
+        apply_source_edit(
+            &mut s.registry_presets,
+            &mut s.registry,
+            None,
+            name,
+            url,
+        )
+        .map_err(|e| preset_err(e, url, "数据源需要名称与 URL"))?;
+        if set_default {
+            s.registry = url.to_string();
+        }
+        Ok(())
+    })?;
     if set_default {
         println!(
             "已注册数据源并设为当前: {}（{}，API 规范 {}）",
@@ -876,7 +890,7 @@ async fn registry_add(
 /// 切换数据源。参数先按预设名称解析（GUI 里的预设由此真正可用），
 /// 未命中再按 URL 处理；目标与当前一致时直接短路。
 async fn registry_use(
-    settings: &mut Settings,
+    settings: &Settings,
     home: &Home,
     target: String,
     force: bool,
@@ -898,7 +912,8 @@ async fn registry_use(
             }
         }
     };
-    if same_source(&url, settings.registry.trim()) {
+    // 以磁盘为准短路：启动时读的快照可能已被其他进程改写
+    if same_source(&url, store::load_settings(home)?.registry.trim()) {
         println!(
             "已是当前数据源: {}",
             ui::accent(if url.is_empty() { FOOJAY_BASE } else { &url })
@@ -907,21 +922,24 @@ async fn registry_use(
     }
 
     // 校验可达后才写回；失败即返回，磁盘上的设置不受影响。
-    let saved_registry = std::mem::replace(&mut settings.registry, url.clone());
-    let source = from_settings(settings)?;
+    let mut probe = settings.clone();
+    probe.registry = url.clone();
+    let source = from_settings(&probe)?;
     if !force {
         println!("校验数据源（{}）…", ui::dim(source.spec_name()));
         match source.distributions().await {
             Ok(list) => println!("可达，{} 个发行版元信息", list.len()),
             Err(e) => {
-                settings.registry = saved_registry;
                 return Err(jvm_core::Error::msg(format!(
                     "数据源不可达: {e}；确认 URL 与网络后重试，或加 --force 跳过校验"
                 )));
             }
         }
     }
-    store::save_settings(home, settings)?;
+    store::update_settings(home, |s| {
+        s.registry = url.clone();
+        Ok(())
+    })?;
     let shown = if url.is_empty() {
         format!("{FOOJAY_BASE}（官方默认）")
     } else {
@@ -943,26 +961,11 @@ async fn registry_use(
     Ok(())
 }
 
-/// 预设名称匹配：精确或 ASCII 大小写不敏感。
-fn preset_matches(p: &RegistryPreset, t: &str) -> bool {
-    let n = p.name.trim();
-    n == t || n.eq_ignore_ascii_case(t)
-}
-
-/// 内置预设对应的出厂定义：按当前名称（忽略大小写）或 URL 匹配；
-/// 两者都已改过时返回 None（此时留空无法确定回退目标，保持报错）。
-fn builtin_default_for(p: &RegistryPreset) -> Option<RegistryPreset> {
-    store::builtin_presets().into_iter().find(|b| {
-        b.name.eq_ignore_ascii_case(p.name.trim())
-            || b.url.trim_end_matches('/') == p.url.trim().trim_end_matches('/')
-    })
-}
-
 /// 编辑预设的名称或 URL（对齐 GUI「编辑数据源」：内置预设也可编辑）。
 /// 内置预设字段留空回退出厂默认；URL 变更时校验可达性（--force 跳过）；
 /// 被编辑的是当前源时，当前源跟着指向新 URL。
 async fn registry_edit(
-    settings: &mut Settings,
+    settings: &Settings,
     home: &Home,
     name: String,
     new_name: Option<String>,
@@ -979,83 +982,61 @@ async fn registry_edit(
         })?;
     let old_name = settings.registry_presets[idx].name.clone();
     let old_url = settings.registry_presets[idx].url.clone();
-    let new_name = new_name
-        .map(|n| n.trim().to_string())
-        .unwrap_or_else(|| old_name.clone());
-    // URL 归一化去尾斜杠（与 GUI 编辑保存行为一致）
-    let new_url = new_url
-        .map(|u| u.trim().trim_end_matches('/').to_string())
-        .unwrap_or_else(|| old_url.clone());
-    let mut new_name = new_name;
-    let mut new_url = new_url;
-    if new_name.is_empty() || new_url.is_empty() {
-        // 内置预设字段留空 → 回退出厂默认；自定义预设与身份不明
-        // （名称和 URL 都已改过）的内置预设仍视为非法输入。
-        match settings.registry_presets[idx]
-            .built_in
-            .then(|| builtin_default_for(&settings.registry_presets[idx]))
-            .flatten()
-        {
-            Some(f) => {
-                if new_name.is_empty() {
-                    new_name = f.name;
-                }
-                if new_url.is_empty() {
-                    new_url = f.url;
-                }
-            }
-            None => return Err(jvm_core::Error::msg("名称与 URL 不能为空")),
-        }
-    }
-    if !new_url.starts_with("http://") && !new_url.starts_with("https://") {
-        return Err(jvm_core::Error::msg(format!(
-            "URL 需以 http:// 或 https:// 开头: {new_url}"
-        )));
-    }
-    if let Some(p) = settings
-        .registry_presets
-        .iter()
-        .enumerate()
-        .find(|(i, p)| *i != idx && same_source(&p.url, &new_url))
-        .map(|(_, p)| p)
-    {
-        return Err(jvm_core::Error::msg(format!(
-            "该 URL 已在预设中: {}（{}）",
-            p.name, p.url
-        )));
-    }
-
-    let url_changed = !same_source(&old_url, &new_url);
-    let was_current = same_source(&old_url, settings.registry.trim());
-    // URL 变更时先临时换上用于校验；非当前源的预设编辑完成后要还原。
-    let saved_registry = std::mem::replace(&mut settings.registry, new_url.clone());
-    let source = from_settings(settings)?;
+    // 副本预校验：内置留空回退、协议校验、URL 重复检查都在核心共用实现里
+    let mut preview = settings.clone();
+    let input_url = new_url.as_deref().unwrap_or(old_url.as_str());
+    apply_source_edit(
+        &mut preview.registry_presets,
+        &mut preview.registry,
+        Some(idx),
+        new_name.as_deref().unwrap_or(old_name.as_str()),
+        input_url,
+    )
+    .map_err(|e| preset_err(e, input_url, "名称与 URL 不能为空"))?;
+    let resolved = &preview.registry_presets[idx];
+    let resolved_name = resolved.name.clone();
+    let resolved_url = resolved.url.clone();
+    let url_changed = !same_source(&old_url, &resolved_url);
     if url_changed && !force {
+        let mut probe = settings.clone();
+        probe.registry = resolved_url.clone();
+        let source = from_settings(&probe)?;
         println!("校验数据源（{}）…", ui::dim(source.spec_name()));
         match source.distributions().await {
             Ok(list) => println!("可达，{} 个发行版元信息", list.len()),
             Err(e) => {
-                settings.registry = saved_registry;
                 return Err(jvm_core::Error::msg(format!(
                     "数据源不可达: {e}；确认 URL 与网络后重试，或加 --force 跳过校验"
                 )));
             }
         }
     }
-    if !was_current {
-        settings.registry = saved_registry;
-    }
-    {
-        let p = &mut settings.registry_presets[idx];
-        p.name = new_name.clone();
-        p.url = new_url.clone();
-    }
-    store::save_settings(home, settings)?;
+    let (_, was_current) = store::update_settings(home, |s| {
+        // 锁内重新定位（期间可能被另一写者改名/改动），优先按原 URL 匹配
+        let idx = s
+            .registry_presets
+            .iter()
+            .position(|p| p.url == old_url)
+            .or_else(|| s.registry_presets.iter().position(|p| preset_matches(p, t)))
+            .ok_or_else(|| {
+                jvm_core::Error::msg(format!("未找到预设: {t}（jvm config 查看预设列表）"))
+            })?;
+        let was_current = same_source(&old_url, s.registry.trim());
+        apply_source_edit(
+            &mut s.registry_presets,
+            &mut s.registry,
+            Some(idx),
+            &resolved_name,
+            &resolved_url,
+        )
+        .map_err(|e| preset_err(e, &resolved_url, "名称与 URL 不能为空"))?;
+        Ok(was_current)
+    })?;
     println!(
         "已编辑预设: {} → {}（{}）{}",
         ui::dim(&old_name),
-        ui::accent(&new_name),
-        ui::accent(&new_url),
+        ui::accent(&resolved_name),
+        ui::accent(&resolved_url),
         if was_current {
             ui::dim("，为当前数据源")
         } else {
@@ -1066,28 +1047,34 @@ async fn registry_edit(
 }
 
 /// 删除自定义预设；当前源被删时回退官方默认（与 GUI 行为一致）。
-fn registry_remove(settings: &mut Settings, home: &Home, name: String) -> Result<()> {
+fn registry_remove(home: &Home, name: String) -> Result<()> {
     let t = name.trim();
-    let idx = settings
-        .registry_presets
-        .iter()
-        .position(|p| preset_matches(p, t))
-        .ok_or_else(|| {
-            jvm_core::Error::msg(format!("未找到预设: {t}（jvm config 查看预设列表）"))
-        })?;
-    if settings.registry_presets[idx].built_in {
-        return Err(jvm_core::Error::msg(format!(
-            "内置预设不可删除: {}（可在 GUI 设置页编辑名称/地址）",
-            settings.registry_presets[idx].name
-        )));
-    }
-    let removed = settings.registry_presets.remove(idx);
-    let mut note = String::new();
-    if same_source(&removed.url, settings.registry.trim()) {
-        settings.registry = String::new();
-        note = "；它是当前数据源，已回退官方默认".to_string();
-    }
-    store::save_settings(home, settings)?;
+    let (_, (removed, fell_back)) = store::update_settings(home, |s| {
+        let idx = s
+            .registry_presets
+            .iter()
+            .position(|p| preset_matches(p, t))
+            .ok_or_else(|| {
+                jvm_core::Error::msg(format!("未找到预设: {t}（jvm config 查看预设列表）"))
+            })?;
+        if s.registry_presets[idx].built_in {
+            return Err(jvm_core::Error::msg(format!(
+                "内置预设不可删除: {}（可在 GUI 设置页编辑名称/地址）",
+                s.registry_presets[idx].name
+            )));
+        }
+        let removed = s.registry_presets.remove(idx);
+        let fell_back = same_source(&removed.url, s.registry.trim());
+        if fell_back {
+            s.registry = String::new();
+        }
+        Ok((removed, fell_back))
+    })?;
+    let note = if fell_back {
+        "；它是当前数据源，已回退官方默认"
+    } else {
+        ""
+    };
     println!(
         "已删除预设: {}（{}）{}",
         ui::accent(&removed.name),
@@ -1095,18 +1082,6 @@ fn registry_remove(settings: &mut Settings, home: &Home, name: String) -> Result
         note
     );
     Ok(())
-}
-
-/// 两个数据源 URL 是否指向同一处：去空白与尾斜杠后比较；
-/// 空串与官方 Foojay 地址等价（settings 中空 = 官方默认）。
-fn same_source(a: &str, b: &str) -> bool {
-    let norm = |u: &str| u.trim().trim_end_matches('/').to_string();
-    let (a, b) = (norm(a), norm(b));
-    if a == b {
-        return true;
-    }
-    let official = FOOJAY_BASE.trim_end_matches('/');
-    (a.is_empty() && b == official) || (b.is_empty() && a == official)
 }
 
 // ---------- help ----------

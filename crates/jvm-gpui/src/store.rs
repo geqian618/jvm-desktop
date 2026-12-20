@@ -103,6 +103,8 @@ pub struct Store {
     pub config: Option<Settings>,
     /// 最近一次设置成功落盘的时间戳（设置页显示“已自动保存”提示用）
     pub config_saved_at: u64,
+    /// 是否有尚未落盘的界面设置修改（退出时会同步补写，避免防抖窗口内丢设置）
+    pub(crate) config_dirty: bool,
     pub platform: Option<crate::backend::Platform>,
     pub local_jdks: Vec<LocalJdk>,
     pub projects: Vec<ProjectEntry>,
@@ -110,7 +112,7 @@ pub struct Store {
     pub current_java_home: Option<String>,
     pub distributions: Vec<DistributionInfo>,
     pub major_versions: Vec<MajorVersion>,
-    pub all_packages: Vec<Release>,
+    pub all_packages: Arc<Vec<Release>>,
     /// 启动或切换数据源后正在拉取发行商/大版本元数据；与 releases_loading
     /// 一起决定「所有版本」页是否显示加载动画
     pub registry_loading: bool,
@@ -166,6 +168,7 @@ impl Store {
             ready: false,
             config: None,
             config_saved_at: 0,
+            config_dirty: false,
             platform: None,
             local_jdks: Vec::new(),
             projects: Vec::new(),
@@ -173,7 +176,7 @@ impl Store {
             current_java_home: None,
             distributions: Vec::new(),
             major_versions: Vec::new(),
-            all_packages: Vec::new(),
+            all_packages: Arc::new(Vec::new()),
             registry_loading: false,
             releases_loading: false,
             releases_error: String::new(),
@@ -426,8 +429,9 @@ impl Store {
         out
     }
 
-    /// 当前筛选下的可下载包：全量数据已在本地，筛选/排序零网络请求。
-    pub fn releases(&self) -> Vec<Release> {
+    /// 当前筛选下的包在 `all_packages` 中的下标（按版本降序）；只筛/排下标，
+    /// 不克隆 Release——视图每次滚轮重绘都会调用。
+    pub fn release_order(&self) -> Vec<usize> {
         let maintained_majors = self.filters.maintained_only.then(|| {
             self.major_versions
                 .iter()
@@ -435,10 +439,11 @@ impl Store {
                 .map(|m| m.major_version)
                 .collect::<HashSet<u32>>()
         });
-        let mut out: Vec<Release> = self
+        let mut out: Vec<usize> = self
             .all_packages
             .iter()
-            .filter(|r| {
+            .enumerate()
+            .filter(|(_, r)| {
                 let major = version_feature(&r.version);
                 if self
                     .filters
@@ -455,9 +460,11 @@ impl Store {
                 }
                 true
             })
-            .cloned()
+            .map(|(i, _)| i)
             .collect();
-        out.sort_unstable_by(|a, b| compare_versions(&b.version, &a.version));
+        out.sort_unstable_by(|&a, &b| {
+            compare_versions(&self.all_packages[b].version, &self.all_packages[a].version)
+        });
         out
     }
 
@@ -465,7 +472,7 @@ impl Store {
         self.major_versions
             .iter()
             .find(|m| m.major_version == major)
-            .is_some_and(|m| m.term_of_support.to_uppercase() == "LTS")
+            .is_some_and(|m| m.term_of_support.eq_ignore_ascii_case("LTS"))
     }
 
     /// api_name → 发行商显示名（下拉数据里带友好名称），缺失时原样。
@@ -521,7 +528,7 @@ impl Store {
             return Task::ready(());
         }
         if self.filters.vendor.is_empty() {
-            self.all_packages.clear();
+            self.all_packages = Arc::new(Vec::new());
             cx.notify();
             return Task::ready(());
         }
@@ -568,7 +575,7 @@ impl Store {
             return Task::ready(());
         }
         let backend = self.backend.clone();
-        let releases = self.all_packages.clone();
+        let releases = Arc::clone(&self.all_packages);
         cx.spawn(async move |this, cx| {
             // 非关键展示状态，失败时保持现状
             let ids = cx
@@ -703,6 +710,7 @@ impl Store {
         match self.backend.get_config() {
             Ok(config) => {
                 self.config = Some(config);
+                self.config_dirty = false;
                 // CLI 也可能改语言：重读后立即生效（同原版 vue-i18n 的 locale 同步）
                 self.sync_language(cx);
                 self.normalize_config(cx);
@@ -743,6 +751,7 @@ impl Store {
         let language_changed = config.language != old.language;
         let registry_changed = config.registry != old.registry;
         self.config = Some(config);
+        self.config_dirty = true;
         if language_changed {
             self.sync_language(cx);
         }
@@ -757,7 +766,7 @@ impl Store {
                 this.update(cx, |s, cx| {
                     s.distributions.clear();
                     s.major_versions.clear();
-                    s.all_packages.clear();
+                    s.all_packages = Arc::new(Vec::new());
                     s.filters.vendor.clear();
                     s.filters.feature_version = None;
                     s.load_registry_meta(cx).detach();
@@ -783,11 +792,14 @@ impl Store {
         };
         let backend = self.backend.clone();
         cx.spawn(async move |this, cx| {
+            let saved = config.clone();
             let result = cx
                 .background_spawn(async move { backend.save_config(config) })
                 .await;
             this.update(cx, |s, cx| match &result {
                 Ok(()) => {
+                    // 保存期间又有改动时保持脏标记，退出补写才能追上最新值
+                    s.config_dirty = s.config.as_ref() != Some(&saved);
                     s.config_saved_at = now_millis();
                     s.log(cx, Level::Success, "设置已自动保存");
                 }
@@ -1244,21 +1256,27 @@ async fn unbind_project(this: &WeakEntity<Store>, cx: &mut AsyncApp, path: Strin
 
 /// 版本比较：按 `.` `+` `_` `-` 拆段逐段比数值（非数字视为 0），全部相等再比字符串。
 pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
-    let part = |s: &str| s.split(['.', '+', '_', '-']).map(leading_number).collect::<Vec<i64>>();
-    let (pa, pb) = (part(a), part(b));
-    for i in 0..pa.len().max(pb.len()) {
-        let d = pa.get(i).copied().unwrap_or(0) - pb.get(i).copied().unwrap_or(0);
-        if d != 0 {
-            return d.cmp(&0);
+    let mut pa = a.split(['.', '+', '_', '-']).map(leading_number);
+    let mut pb = b.split(['.', '+', '_', '-']).map(leading_number);
+    loop {
+        match (pa.next(), pb.next()) {
+            (None, None) => return a.cmp(b),
+            (x, y) => {
+                let d = x.unwrap_or(0) - y.unwrap_or(0);
+                if d != 0 {
+                    return d.cmp(&0);
+                }
+            }
         }
     }
-    a.cmp(b)
 }
 
-/// `parseInt(x, 10) || 0`：取前导数字，没有则为 0。
+/// `parseInt(x, 10) || 0`：取前导数字，没有或溢出则为 0。
 fn leading_number(s: &str) -> i64 {
-    let digits: String = s.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse().unwrap_or(0)
+    s.bytes()
+        .take_while(u8::is_ascii_digit)
+        .try_fold(0i64, |n, b| n.checked_mul(10)?.checked_add(i64::from(b - b'0')))
+        .unwrap_or(0)
 }
 
 /// JS 的 `toFixed`：非负数四舍五入（恰好一半时取较大值）。
@@ -1302,9 +1320,16 @@ pub fn format_log_time(ts: u64) -> String {
         .unwrap_or_default()
 }
 
-/// ISO 时间串截成 `YYYY-MM-DD HH:mm:ss`（项目列表「最近使用」列）。
+/// RFC3339 时间转本地时区 `YYYY-MM-DD HH:mm:ss`（项目列表「最近使用」列）。
+/// 解析失败时退回原来的字符串截取，兼容旧数据或测试桩。
 pub fn format_datetime(iso: &str) -> String {
-    iso.replace('T', " ").chars().take(19).collect()
+    match chrono::DateTime::parse_from_rfc3339(iso) {
+        Ok(t) => t
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string(),
+        Err(_) => iso.replace('T', " ").chars().take(19).collect(),
+    }
 }
 
 /// 按数字段比较版本，忽略前导 v 与非数字后缀。
@@ -1334,6 +1359,10 @@ mod tests {
         let mut versions = ["17.0.12+7", "21.0.5+11", "17.0.20.1+1", "8.0.1+3", "25-ea+9", "17.0.12+8"];
         versions.sort_by(|a, b| compare_versions(b, a));
         assert_eq!(versions, ["25-ea+9", "21.0.5+11", "17.0.20.1+1", "17.0.12+8", "17.0.12+7", "8.0.1+3"]);
+        // 超出 i64 的数字按 0 处理，不 panic 也不溢出
+        assert_eq!(compare_versions("9223372036854775807", "1"), std::cmp::Ordering::Greater);
+        assert_eq!(compare_versions("9223372036854775808", "1"), std::cmp::Ordering::Less);
+        assert_eq!(compare_versions("99999999999999999999", "1"), std::cmp::Ordering::Less);
     }
 
     #[test]
@@ -1355,7 +1384,14 @@ mod tests {
     }
 
     #[test]
-    fn datetime_columns_match_frontend_slicing() {
-        assert_eq!(format_datetime("2026-10-25T12:34:56+08:00"), "2026-10-25 12:34:56");
+    fn datetime_columns_convert_to_local_time() {
+        let local = chrono::Local::now();
+        let text = local.format("%Y-%m-%dT%H:%M:%S%:z").to_string();
+        assert_eq!(
+            format_datetime(&text),
+            local.format("%Y-%m-%d %H:%M:%S").to_string()
+        );
+        // 解析失败退回原截取逻辑
+        assert_eq!(format_datetime("not-a-date"), "not-a-date");
     }
 }

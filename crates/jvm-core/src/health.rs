@@ -203,24 +203,21 @@ pub fn repair(home: &Home, env: &mut dyn env::UserEnvWriter) -> Result<Vec<Strin
     let mut actions = Vec::new();
 
     // 1. 失效的目录覆盖清空，恢复「空 = 跟随数据根」的默认语义
-    let mut settings = store::load_settings(home)?;
-    let mut dirty = false;
-    for (label, field) in [
-        ("安装目录", &mut settings.install_dir),
-        ("下载目录", &mut settings.download_dir),
-    ] {
-        let v = field.trim().to_string();
-        if !v.is_empty() && !std::path::Path::new(&v).exists() {
-            actions.push(format!(
-                "已清空{label}覆盖（{v} 不存在），恢复为跟随数据根目录"
-            ));
-            field.clear();
-            dirty = true;
+    store::update_settings(home, |settings| {
+        for (label, field) in [
+            ("安装目录", &mut settings.install_dir),
+            ("下载目录", &mut settings.download_dir),
+        ] {
+            let v = field.trim().to_string();
+            if !v.is_empty() && !std::path::Path::new(&v).exists() {
+                actions.push(format!(
+                    "已清空{label}覆盖（{v} 不存在），恢复为跟随数据根目录"
+                ));
+                field.clear();
+            }
         }
-    }
-    if dirty {
-        store::save_settings(home, &settings)?;
-    }
+        Ok(())
+    })?;
 
     // 2. 有默认版本：完整重切，一次性修复 current/shim/JAVA_HOME/PATH
     match store::read_default(home)? {

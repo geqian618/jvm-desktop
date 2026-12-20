@@ -386,6 +386,14 @@ pub fn switch_default_with(
 
 /// 绑定项目目录：写 `.jvmrc` 并登记 projects.json。
 pub fn bind_project(home: &Home, dir: &Path, id: &JdkId) -> Result<bool> {
+    // 相对路径先按当前工作目录绝对化：projects.json 约定存绝对项目根，
+    // 否则之后从其他目录解析时 path_key 会按调用方目录拼接而匹配不上。
+    let dir = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(dir)
+    };
+    let dir = dir.as_path();
     crate::project::write_jvmrc(dir, id)?;
     let now = chrono::Utc::now().to_rfc3339();
     // 写回经全局锁串行：避免与 resolve 的 last_used_at 刷新等并发写者互相覆盖

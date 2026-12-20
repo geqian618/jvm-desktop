@@ -9,8 +9,7 @@
 //!
 //! 探测规则：存在 `bin/java(.exe)` 才算 JDK；版本/厂商优先读 `release`
 //! 文件（发行商写入的 JAVA_VERSION / IMPLEMENTOR），缺失时回退执行
-//! `java -version`（其输出不含可靠厂商字段，厂商宁可未知也不给错值）；
-//! 剔除嵌套条目（如 JDK8 内嵌的 jre 子目录）。
+//! `java -version`（其输出不含可靠厂商字段，厂商宁可未知也不给错值）。
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -79,7 +78,7 @@ pub fn probe_dir(dir: &Path) -> Option<JdkProbe> {
     })
 }
 
-/// 扫描安装目录 `versions/`，返回去重、剪枝后的 JDK 列表（按版本降序）。
+/// 扫描安装目录 `versions/`，返回去重后的 JDK 列表（按版本降序）。
 pub fn scan_local(home: &Home) -> Vec<ScannedJdk> {
     let install_root = home.versions();
     let mut out: Vec<ScannedJdk> = Vec::new();
@@ -116,22 +115,6 @@ pub fn scan_local(home: &Home) -> Vec<ScannedJdk> {
             });
         }
     }
-
-    // 剔除嵌套在其它 JDK 内部的条目（如 JDK8 内嵌的 jre 子目录）。
-    let sep = if cfg!(windows) { '\\' } else { '/' };
-    let is_descendant = |child: &str, ancestor: &str| {
-        child != ancestor
-            && child.starts_with(ancestor)
-            && child.as_bytes().get(ancestor.len()) == Some(&(sep as u8))
-    };
-    let keys: Vec<String> = out
-        .iter()
-        .map(|j| crate::store::path_key(Path::new(&j.dir)))
-        .collect();
-    out.retain(|jdk| {
-        let child = crate::store::path_key(Path::new(&jdk.dir));
-        !keys.iter().any(|anc| is_descendant(&child, anc))
-    });
 
     // 按版本数值降序（cmp_versions 逐段数值比较，"9.0.x" 不会排到
     // "17.0.x" 前面）；版本未知的（空串 → 组件 0）排最后。

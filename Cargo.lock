@@ -3083,12 +3083,10 @@ dependencies = [
 name = "jvm-cli"
 version = "0.1.1"
 dependencies = [
- "chrono",
  "clap",
  "console",
  "indicatif",
  "jvm-core",
- "tempfile",
  "tokio",
 ]
 

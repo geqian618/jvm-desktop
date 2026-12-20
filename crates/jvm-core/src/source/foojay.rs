@@ -156,8 +156,14 @@ impl FoojaySource {
         } else {
             format!("{}{path}", self.base)
         };
-        let mut req = self.client.get(url).query(query);
-        if !self.api_key.is_empty() {
+        let mut req = self.client.get(url.clone()).query(query);
+        // API Key 只发给配置的 base 主机；外部绝对 URI（如响应里的 pkg_info_uri
+        // 指向别的主机）不附带，避免把 Key 泄给第三方。
+        let same_base = url == self.base
+            || url
+                .strip_prefix(&self.base)
+                .is_some_and(|rest| rest.starts_with('/'));
+        if !self.api_key.is_empty() && same_base {
             req = req.header("X-API-Key", &self.api_key);
         }
         req
@@ -523,6 +529,25 @@ mod tests {
                 .to_string(),
             "https://example.com/x"
         );
+    }
+
+    #[test]
+    fn api_key_only_sent_to_configured_base() {
+        let src = FoojaySource::new(
+            FOOJAY_BASE.to_string(),
+            "secret".into(),
+            reqwest::Client::new(),
+        );
+        let same = src.request("/packages", &[]).build().unwrap();
+        assert_eq!(
+            same.headers().get("X-API-Key").and_then(|v| v.to_str().ok()),
+            Some("secret")
+        );
+        let foreign = src
+            .request("https://evil.example/x", &[])
+            .build()
+            .unwrap();
+        assert!(!foreign.headers().contains_key("X-API-Key"));
     }
 
     #[tokio::test]
