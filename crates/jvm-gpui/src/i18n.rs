@@ -160,14 +160,14 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("settings.installDir", "JDK 安装目录", "JDK install directory"),
     (
         "settings.installDirHint",
-        "应用管理的 JDK 都会安装到该目录下，通过「浏览…」选择位置",
-        "All managed JDKs are installed under this directory; pick a location via Browse",
+        "应用管理的 JDK 都会安装到该目录下，通过「更改」选择位置",
+        "All managed JDKs are installed under this directory; pick a location via Change",
     ),
     ("settings.downloadDir", "下载路径", "Download directory"),
     (
         "settings.downloadDirHint",
-        "「下载」保存安装包压缩文件的位置，不解压安装，通过「浏览…」选择位置",
-        "Where the Download-only button saves archives, without installing; pick a location via Browse",
+        "「下载」保存安装包压缩文件的位置，不解压安装，通过「更改」选择位置",
+        "Where the Download-only button saves archives, without installing; pick a location via Change",
     ),
     ("settings.pathChangedTitle", "路径已更改", "Directory changed"),
     (
@@ -192,7 +192,8 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "解除项目关联时同时删除项目目录里的 .jvmrc 文件；关闭则保留（该文件可能已提交到 Git 供团队共享）",
         "Also delete the .jvmrc inside the project directory when unbinding. When off, the file is kept (it may be committed to Git for the team)",
     ),
-    ("settings.browse", "浏览…", "Browse…"),
+    ("settings.browse", "更改", "Change"),
+    ("settings.openInExplorer", "打开", "Open"),
     ("settings.useDefault", "默认", "Default"),
     (
         "settings.healthTitle",

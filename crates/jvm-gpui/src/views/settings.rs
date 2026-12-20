@@ -487,7 +487,37 @@ impl SettingsView {
         .detach();
     }
 
-    /// 路径输入框只读，变更只经「浏览…」或「默认」到达这里。不做自动迁移——
+    /// 当前生效的目录：设置为空时回落到默认目录（输入框里的占位符）。
+    fn dir_path(&self, dir: Dir, cx: &App) -> String {
+        let configured = self
+            .store
+            .read(cx)
+            .config
+            .as_ref()
+            .map_or(String::new(), |config| dir.get(config).trim().to_string());
+        if !configured.is_empty() {
+            return configured;
+        }
+        self.defaults
+            .as_ref()
+            .map_or(String::new(), |defaults| dir.default(defaults).to_string())
+    }
+
+    /// 用系统文件管理器打开当前设置项的目录。
+    fn open_dir(&mut self, dir: Dir, cx: &mut Context<Self>) {
+        let path = self.dir_path(dir, cx);
+        if path.is_empty() {
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        let _ = std::process::Command::new("explorer").arg(&path).spawn();
+        #[cfg(target_os = "macos")]
+        let _ = std::process::Command::new("open").arg(&path).spawn();
+        #[cfg(target_os = "linux")]
+        let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
+    }
+
+    /// 路径输入框只读，变更只经「更改」或「默认」到达这里。不做自动迁移——
     /// 万一选错目录会把整个目录的数据一起搬过去；改为提醒用户手动拷贝。
     fn change_path(&mut self, dir: Dir, raw_target: String, cx: &mut Context<Self>) {
         let target = raw_target.trim().to_string();
@@ -692,6 +722,7 @@ impl SettingsView {
             Dir::Install => self.install_dir.clone(),
             Dir::Download => self.download_dir.clone(),
         };
+        let empty = self.dir_path(dir, cx).is_empty();
         div()
             .flex()
             .items_center()
@@ -714,6 +745,15 @@ impl SettingsView {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.browse(dir, window, cx)
                     })),
+            )
+            .child(
+                Button::new(
+                    ("dir-open", dir as usize),
+                    i18n::t(cx, "settings.openInExplorer"),
+                )
+                .small()
+                .disabled(empty)
+                .on_click(cx.listener(move |this, _, _, cx| this.open_dir(dir, cx))),
             )
     }
 
