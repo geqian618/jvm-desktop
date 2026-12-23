@@ -1,0 +1,38 @@
+[package]
+name = "jvm-gpui"
+description = "JVM Desktop 桌面应用（gpui 原生界面，业务全部复用 jvm-core）"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.100"
+license.workspace = true
+authors.workspace = true
+
+[lib]
+name = "jvm_gpui"
+
+[[bin]]
+name = "jvm-desktop"
+path = "src/main.rs"
+
+[dependencies]
+jvm-core = { path = "../jvm-core" }
+gpui = "0.3.0"
+# font-kit 负责 macOS 文字渲染，wayland / x11 让 Linux 能开窗口；三者留在 Windows 上无副作用
+gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+chrono = { workspace = true }
+unicode-segmentation = "1"
+log = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+# 读取系统强调色：原生复选框选中态用它填充
+winreg = { workspace = true }
+# 取窗口 HWND，补上 gpui 缺失的「还原」窗口操作
+raw-window-handle = "0.6"
+windows-sys = { workspace = true }
+
+[build-dependencies]
+embed-resource = "3.0"

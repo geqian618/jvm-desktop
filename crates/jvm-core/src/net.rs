@@ -69,9 +69,8 @@ pub async fn api_send(req: reqwest::RequestBuilder) -> Result<reqwest::Response>
 }
 
 /// 连接被重置、发送失败这类错误值得立刻重试；HTTP 4xx/5xx 不在此列。
-/// 超时不重试：每次尝试本身已有 30s 超时，重试只会把错误提示拖到几分钟。
 fn is_transient(err: &reqwest::Error) -> bool {
-    err.is_connect() || err.is_request()
+    err.is_connect() || err.is_request() || err.is_timeout()
 }
 
 /// 300ms / 600ms / 1200ms 的退避，避免连续重试又撞上同一个瞬时问题。

@@ -1,7 +1,5 @@
 //! 统一错误类型。
 
-use std::path::PathBuf;
-
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
@@ -27,9 +25,6 @@ pub enum Error {
 
     #[error("校验和不匹配: 期望 {expected}, 实际 {actual}")]
     ChecksumMismatch { expected: String, actual: String },
-
-    #[error("下载源未提供校验和且未找到 .sha256.txt，按安全策略拒绝安装")]
-    NoChecksum,
 
     #[error("归档内未找到预期的 JDK 目录结构（bin/java 或 Contents/Home/bin/java）")]
     BadArchive,
@@ -65,10 +60,6 @@ impl From<reqwest::Error> for Error {
 impl Error {
     pub fn msg(m: impl Into<String>) -> Self {
         Error::Message(m.into())
-    }
-
-    pub fn index_out_of_sync(p: impl Into<PathBuf>) -> Self {
-        Error::IndexOutOfSync(p.into().display().to_string())
     }
 }
 

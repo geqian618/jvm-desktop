@@ -506,6 +506,16 @@ pub async fn download(task: DownloadTask, progress: Option<Arc<ProgressFn>>) -> 
     Ok(task.dest_file)
 }
 
+/// 读取目标文件已有的断点进度 `(已完成字节, 总字节)`；无断点或断点不可用时
+/// 返回 None。界面在续传开始前据此恢复中断时的进度。
+pub fn part_progress(dest: &Path) -> Option<(u64, u64)> {
+    let sc = load_sidecar(&sidecar_path(dest))?;
+    if sc.total == 0 {
+        return None;
+    }
+    Some((sc.chunks.iter().map(|c| c.done).sum(), sc.total))
+}
+
 /// 执行单个分块：断点续传 + 停滞重试 + 低速重连 + 取消检查。
 ///
 /// 重试预算只计「连续无进展失败」：一次尝试收到的字节达到
@@ -939,7 +949,13 @@ pub fn sha256_file(path: &Path) -> Result<String> {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(DIGITS[(b >> 4) as usize] as char);
+        out.push(DIGITS[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 /// 清理下载目录里的过期断点文件（`*.part` / `*.part.json`）。

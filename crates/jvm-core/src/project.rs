@@ -51,24 +51,34 @@ pub fn resolve(start: &Path, home: &Home) -> Option<Resolution> {
         if let Some(entry) = projects.nearest_binding(start) {
             if let Ok(id) = JdkId::parse(&entry.jdk) {
                 // 命中即刷新 last_used_at，供 GUI 排序展示。shim 每次执行
-                // 都会走到这里（零 tokio、零日志的热路径）：距上次刷新超过
-                // 1 小时才写盘，避免每次 java 调用都产生一次文件写入；
-                // 写回经 update_projects 串行，避免与 bind/unbind 互相覆盖。
+                // 都会走到这里（零 tokio、零日志的热路径）：先在调用前判断
+                // 是否过期，未过期直接跳过写盘，避免每次 java 调用都产生
+                // 文件写入；过期时经 update_projects 串行写回，避免与
+                // bind/unbind 互相覆盖。
                 let path = entry.path.clone();
-                let _ = store::update_projects(home, |p| {
-                    let Some(e) = p.projects.iter_mut().find(|e| e.path == path) else {
-                        return Ok(());
-                    };
-                    let stale = chrono::DateTime::parse_from_rfc3339(&e.last_used_at)
-                        .map(|t| {
-                            chrono::Utc::now().signed_duration_since(t) > chrono::Duration::hours(1)
-                        })
-                        .unwrap_or(true);
-                    if stale {
-                        e.last_used_at = chrono::Utc::now().to_rfc3339();
-                    }
-                    Ok(())
-                });
+                let stale = chrono::DateTime::parse_from_rfc3339(&entry.last_used_at)
+                    .map(|t| {
+                        chrono::Utc::now().signed_duration_since(t) > chrono::Duration::minutes(1)
+                    })
+                    .unwrap_or(true);
+                if stale {
+                    let target = path.clone();
+                    let _ = store::update_projects(home, |p| {
+                        let Some(e) = p.projects.iter_mut().find(|e| e.path == target) else {
+                            return Ok(());
+                        };
+                        let stale = chrono::DateTime::parse_from_rfc3339(&e.last_used_at)
+                            .map(|t| {
+                                chrono::Utc::now().signed_duration_since(t)
+                                    > chrono::Duration::minutes(1)
+                            })
+                            .unwrap_or(true);
+                        if stale {
+                            e.last_used_at = chrono::Utc::now().to_rfc3339();
+                        }
+                        Ok(())
+                    });
+                }
                 return Some(Resolution::Registry {
                     root: PathBuf::from(path),
                     id,

@@ -199,15 +199,10 @@ pub mod windows {
                 return Ok(Vec::new());
             };
             let entries = path_entries(&decode_utf16(&v.bytes));
-            let removed = duplicate_path_entries(&entries);
+            let (kept, removed) = partition_path_entries(&entries);
             if removed.is_empty() {
                 return Ok(removed);
             }
-            let kept: Vec<String> = entries
-                .iter()
-                .filter(|e| !removed.iter().any(|r| r == *e))
-                .cloned()
-                .collect();
             self.write_path(Some(&v), &kept)?;
             tracing::info!(count = removed.len(), "已去除用户 PATH 中的同义重复条目");
             Ok(removed)
@@ -279,11 +274,12 @@ pub mod windows {
             .eq_ignore_ascii_case(dir.replace('/', "\\").as_str())
     }
 
-    /// 找出 PATH 条目里的同义重复：`%VAR%` 展开后指向同一目录的条目视为
-    /// 重复（分隔符方向与大小写无关），保留最先出现者，返回后续重复项
-    /// 的原始文本。供体检检测与 [`UserEnvWriter::dedupe_path`] 共用。
-    pub fn duplicate_path_entries(entries: &[String]) -> Vec<String> {
+    /// 把 PATH 条目拆成 (保留项, 被移除的重复项)：同一目录键只保留最先
+    /// 出现者。按位置保留，避免完全相同的原始文本出现两次时连第一项也被
+    /// 滤掉。
+    pub fn partition_path_entries(entries: &[String]) -> (Vec<String>, Vec<String>) {
         let mut seen: Vec<String> = Vec::new();
+        let mut kept = Vec::new();
         let mut removed = Vec::new();
         for e in entries {
             let key = expand_path_entry(e).replace('/', "\\").to_ascii_lowercase();
@@ -291,9 +287,17 @@ pub mod windows {
                 removed.push(e.clone());
             } else {
                 seen.push(key);
+                kept.push(e.clone());
             }
         }
-        removed
+        (kept, removed)
+    }
+
+    /// 找出 PATH 条目里的同义重复：`%VAR%` 展开后指向同一目录的条目视为
+    /// 重复（分隔符方向与大小写无关），保留最先出现者，返回后续重复项
+    /// 的原始文本。供体检检测与 [`UserEnvWriter::dedupe_path`] 共用。
+    pub fn duplicate_path_entries(entries: &[String]) -> Vec<String> {
+        partition_path_entries(entries).1
     }
 
     /// 广播环境变量变更。
@@ -385,6 +389,11 @@ pub mod windows {
                 duplicate_path_entries(&["C:\\a".to_string()]),
                 Vec::<String>::new()
             );
+            // 完全相同的重复文本：保留第一项，只移除后面的副本
+            let same = vec!["C:\\a".to_string(), "C:\\a".to_string(), "C:\\b".to_string()];
+            let (kept, removed) = partition_path_entries(&same);
+            assert_eq!(kept, vec!["C:\\a".to_string(), "C:\\b".to_string()]);
+            assert_eq!(removed, vec!["C:\\a".to_string()]);
         }
 
         #[test]

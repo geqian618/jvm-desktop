@@ -86,8 +86,12 @@ impl VersionRef {
     /// 解析用户输入；`vendor@` 前缀由调用方先行剥离。
     pub fn parse(s: &str) -> Self {
         let s = s.trim();
-        if s.chars().all(|c| c.is_ascii_digit()) && !s.is_empty() {
-            return VersionRef::Feature(s.parse().expect("digits checked"));
+        // 纯数字但超出 u32 的输入不 panic，按前缀处理（后续解析会给出
+        // 明确的 NotFound/InvalidId，而不是进程崩溃）。
+        if !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()) {
+            if let Ok(n) = s.parse::<u32>() {
+                return VersionRef::Feature(n);
+            }
         }
         if s.contains('+') {
             VersionRef::Exact(s.to_string())
@@ -112,8 +116,13 @@ impl VersionRef {
 
 /// 从版本串提取主版本号：`17.0.12+7` → 17，`25-ea+9` → 25。
 pub fn version_feature(version: &str) -> Option<u32> {
-    let head: String = version.chars().take_while(|c| c.is_ascii_digit()).collect();
-    head.parse().ok()
+    let mut value = 0u32;
+    let mut any = false;
+    for b in version.bytes().take_while(u8::is_ascii_digit) {
+        any = true;
+        value = value.checked_mul(10)?.checked_add(u32::from(b - b'0'))?;
+    }
+    any.then_some(value)
 }
 
 /// 把版本串拆成可比较的数值组件与 build 号：`17.0.20.1+2` → ([17,0,20,1], 2)。
@@ -281,6 +290,15 @@ mod tests {
         assert!(!VersionRef::parse("17.0.1").matches("17.0.12+7"));
         assert!(VersionRef::parse("17.0.12+7").matches("17.0.12+7"));
         assert!(!VersionRef::parse("17.0.12+7").matches("17.0.12+8"));
+        // 纯数字超出 u32：不 panic，按前缀处理（匹配不到任何版本）
+        assert_eq!(
+            VersionRef::parse("4294967296"),
+            VersionRef::Prefix("4294967296".into())
+        );
+        assert_eq!(
+            VersionRef::parse("99999999999999999999"),
+            VersionRef::Prefix("99999999999999999999".into())
+        );
     }
 
     #[test]
@@ -309,6 +327,8 @@ mod tests {
         assert_eq!(version_feature("17+35"), Some(17));
         assert_eq!(version_feature("25.0.4.1+62369"), Some(25));
         assert_eq!(version_feature("ea"), None);
+        assert_eq!(version_feature("4294967295"), Some(u32::MAX));
+        assert_eq!(version_feature("4294967296"), None);
     }
 
     #[test]

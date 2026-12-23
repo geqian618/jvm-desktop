@@ -41,8 +41,7 @@ pub(crate) struct Cli {
     cmd: commands::Cmd,
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
     // shim 模式：文件名（argv[0] 去后缀）是高频工具名时直接转发，
     // 不解析参数、不初始化日志。
     if let Some(stem) = std::env::current_exe()
@@ -66,7 +65,13 @@ async fn main() {
         jvm_core::downloader::STALE_PART_TTL,
     );
 
-    if let Err(e) = commands::run(cli.cmd, &home).await {
+    // shim / 帮助 / 版本都在上面提前退出：这里才为真正的命令起 runtime。
+    // 用多线程运行时：下载按分块并发，需要真正的并行 worker。
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio 运行时初始化失败");
+    if let Err(e) = runtime.block_on(commands::run(cli.cmd, &home)) {
         eprintln!("{} {e}", ui::fail("error:"));
         std::process::exit(1);
     }

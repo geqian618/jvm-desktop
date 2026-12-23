@@ -8,7 +8,9 @@
 //! 另有 JDK 安装目录 / 下载路径覆盖。
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -40,8 +42,21 @@ fn load_json_or_default<T: DeserializeOwned + Default>(path: &Path) -> Result<T>
     }
 }
 
+/// 原子写用的同目录临时文件路径：带进程号与进程内序号，GUI 与 CLI
+/// 同时写同一目标文件时也不会争用同一个 .tmp 路径。
+fn tmp_path(path: &Path) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    path.with_file_name(format!(".{name}.{pid}.{seq}.tmp"))
+}
+
 pub fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
-    let tmp = path.with_extension("json.tmp");
+    let tmp = tmp_path(path);
     let text = serde_json::to_string_pretty(value)?;
     std::fs::write(&tmp, text)?;
     // std::fs::rename 在 Windows 上对已存在的目标文件同样执行替换。
@@ -58,7 +73,7 @@ pub fn read_text(path: &Path) -> Result<Option<String>> {
 }
 
 pub fn write_text_atomic(path: &Path, text: &str) -> Result<()> {
-    let tmp = path.with_extension("tmp");
+    let tmp = tmp_path(path);
     std::fs::write(&tmp, text)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
@@ -149,8 +164,101 @@ pub fn load_settings(home: &Home) -> Result<Settings> {
     Ok(s)
 }
 
+/// 跨进程文件锁守卫（drop 关闭文件即释放，进程崩溃由系统释放）。
+/// 用标准库 `File::lock`（Unix flock / Windows LockFileEx）。
+///
+/// 锁文件解锁后不能删除：删掉后等待者会打开新文件，锁不到同一个对象。
+#[derive(Debug)]
+pub struct FileLock {
+    _file: std::fs::File,
+}
+
+/// 等锁上限：临界区只有毫秒级 JSON 读写，超时说明另一进程卡住，
+/// 返回明确错误而不是无限静默等待。
+const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub fn lock_file(path: &Path) -> Result<FileLock> {
+    lock_file_timeout(path, LOCK_TIMEOUT)
+}
+
+fn lock_file_timeout(path: &Path, timeout: Duration) -> Result<FileLock> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    let start = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(FileLock { _file: file }),
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < timeout => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(Error::msg(format!(
+                    "等待锁文件超时（{}）：另一个 GUI/CLI 进程可能卡住，请稍后重试",
+                    path.display()
+                )));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+    }
+}
+
+/// 数据根下的资源锁文件（GUI 与 CLI 指向同一 `Home` 时共用）。
+fn resource_lock(home: &Home, name: &str) -> Result<FileLock> {
+    lock_file(&home.root().join(name))
+}
+
+/// 全部状态（setting.json / index.json / projects.json / default / current
+/// 链接）共用同一把锁：每个文件都是整文件覆盖写，一次操作又可能跨文件，
+/// 按文件分锁会让跨文件不变量（如「卸载不与绑定并发」）必须同时持两把锁
+/// 并固定顺序，反而更容易死锁。
+static STATE_LOCK: Mutex<()> = Mutex::new(());
+
+/// 全局状态锁守卫：进程内互斥 + 跨进程文件锁。
+///
+/// 不可重入：持锁期间只能调用不带锁的读/写函数（`load_*` / `save_*` /
+/// `write_default`），不能再调 `update_*`，否则自锁死。
+#[derive(Debug)]
+pub struct StateLock {
+    _guard: MutexGuard<'static, ()>,
+    _file: FileLock,
+}
+
+impl StateLock {
+    pub fn acquire(home: &Home) -> Result<Self> {
+        let guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let file = resource_lock(home, "state.lock")?;
+        Ok(StateLock {
+            _guard: guard,
+            _file: file,
+        })
+    }
+}
+
 pub fn save_settings(home: &Home, settings: &Settings) -> Result<()> {
     save_json(&home.settings_file(), settings)
+}
+
+/// setting.json 是整文件覆盖式保存：所有「重读 → 修改 → 写回」必须经
+/// [`update_settings`] 在全局状态锁内串行执行，并返回写盘后的最新设置供
+/// 调用方同步内存快照（避免陈旧快照覆盖另一侧的改动）。
+pub fn update_settings<T>(
+    home: &Home,
+    mutate: impl FnOnce(&mut Settings) -> Result<T>,
+) -> Result<(Settings, T)> {
+    let _lock = StateLock::acquire(home)?;
+    let mut settings = load_settings(home)?;
+    let before = settings.clone();
+    let out = mutate(&mut settings)?;
+    if settings != before {
+        save_settings(home, &settings)?;
+    }
+    Ok((settings, out))
 }
 
 /// GUI 整对象写回时的字段级合并：GUI 与 CLI 是同一份 setting.json 的两个
@@ -166,6 +274,115 @@ pub fn merge_settings(incoming: Settings, disk: &Settings, external_write: bool)
     merged.registry = disk.registry.clone();
     merged.registry_presets = disk.registry_presets.clone();
     merged
+}
+
+/// 数据源 URL 归一化：去空白与末尾斜杠。
+pub fn normalize_source_url(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_string()
+}
+
+/// 两个数据源 URL 是否指向同一处：去空白与尾斜杠后比较；
+/// 空串与官方 Foojay 地址等价（settings 中空 = 官方默认）。
+pub fn same_source(a: &str, b: &str) -> bool {
+    let (a, b) = (normalize_source_url(a), normalize_source_url(b));
+    if a == b {
+        return true;
+    }
+    let official = crate::source::FOOJAY_BASE.trim_end_matches('/');
+    (a.is_empty() && b == official) || (b.is_empty() && a == official)
+}
+
+/// 预设名称匹配：精确或 ASCII 大小写不敏感。
+pub fn preset_matches(p: &RegistryPreset, t: &str) -> bool {
+    let n = p.name.trim();
+    n == t || n.eq_ignore_ascii_case(t)
+}
+
+/// 内置预设对应的出厂定义：按当前名称（忽略大小写）或 URL 匹配；
+/// 两者都已改过时返回 None（此时留空无法确定回退目标，保持报错）。
+pub fn builtin_default_for(p: &RegistryPreset) -> Option<RegistryPreset> {
+    builtin_presets().into_iter().find(|b| {
+        b.name.eq_ignore_ascii_case(p.name.trim())
+            || b.url.trim_end_matches('/') == p.url.trim().trim_end_matches('/')
+    })
+}
+
+/// 数据源表单校验失败原因：CLI 映射成中文提示，GUI 映射成 i18n 键。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceFormError {
+    Needed,
+    UrlInvalid,
+    Duplicate { name: String, url: String },
+}
+
+/// 校验并应用一次数据源预设编辑（CLI 增删改与 GUI 设置页共用同一规则）：
+/// `index = None` 新建并追加到列表（不切换当前源）；`Some(ix)` 修改该预设，
+/// 若它正是当前源则 `registry` 跟随新 URL。返回新建预设的名称。
+pub fn apply_source_edit(
+    presets: &mut Vec<RegistryPreset>,
+    registry: &mut String,
+    index: Option<usize>,
+    name: &str,
+    url: &str,
+) -> std::result::Result<Option<String>, SourceFormError> {
+    let mut name = name.trim().to_string();
+    let mut url = normalize_source_url(url);
+    if let Some(ix) = index.filter(|_| name.is_empty() || url.is_empty()) {
+        // 内置预设留空 → 按当前名称或地址认出出厂定义并回退
+        if let Some(factory) = presets
+            .get(ix)
+            .filter(|current| current.built_in)
+            .and_then(builtin_default_for)
+        {
+            if name.is_empty() {
+                name = factory.name;
+            }
+            if url.is_empty() {
+                url = factory.url;
+            }
+        }
+    }
+    if name.is_empty() || url.is_empty() {
+        return Err(SourceFormError::Needed);
+    }
+    let lower = url.to_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        return Err(SourceFormError::UrlInvalid);
+    }
+    if let Some(p) = presets
+        .iter()
+        .enumerate()
+        .find(|(i, p)| Some(*i) != index && same_source(&p.url, &url))
+        .map(|(_, p)| p)
+    {
+        return Err(SourceFormError::Duplicate {
+            name: p.name.clone(),
+            url: p.url.clone(),
+        });
+    }
+    match index {
+        None => {
+            presets.push(RegistryPreset {
+                name: name.clone(),
+                url,
+                built_in: false,
+            });
+            Ok(Some(name))
+        }
+        Some(ix) => {
+            let Some(preset) = presets.get_mut(ix) else {
+                return Ok(None);
+            };
+            // 改的是当前使用的源：当前地址跟着改
+            let selected = same_source(registry, &preset.url);
+            preset.name = name;
+            preset.url = url;
+            if selected {
+                registry.clone_from(&preset.url);
+            }
+            Ok(None)
+        }
+    }
 }
 
 // ---------- index.json ----------
@@ -246,15 +463,12 @@ pub fn save_index(home: &Home, index: &Index) -> Result<()> {
 
 /// index.json 是整文件覆盖式保存：并发安装/卸载若各自持旧快照回写，
 /// 后写者会抹掉先写者的登记（lost update），因此所有「重读 → 修改 →
-/// 写回」必须经 [`update_index`] 在全局锁内串行执行。
-static INDEX_LOCK: Mutex<()> = Mutex::new(());
-
-/// 在全局锁内重新加载索引、执行 `mutate` 并整体写回。
+/// 写回」必须经 [`update_index`] 在全局状态锁内串行执行。
 ///
 /// 调用方不得缓存 `Index` 快照后自行 `save_index`——那会绕过锁，
-/// 重新引入丢失更新。
+/// 重新引入丢失更新（持 [`StateLock`] 的调用方除外）。
 pub fn update_index<T>(home: &Home, mutate: impl FnOnce(&mut Index) -> Result<T>) -> Result<T> {
-    let _guard = INDEX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = StateLock::acquire(home)?;
     let mut index = load_index(home)?;
     let out = mutate(&mut index)?;
     save_index(home, &index)?;
@@ -287,13 +501,18 @@ impl Projects {
     /// 匹配不区分大小写与分隔符方向（Windows 文件系统不区分大小写）。
     pub fn nearest_binding(&self, dir: &Path) -> Option<&ProjectEntry> {
         let key = path_key(dir);
-        self.projects
-            .iter()
-            .filter(|p| {
-                let pk = path_key(Path::new(&p.path));
-                key == pk || key.starts_with(&format!("{pk}/"))
-            })
-            .max_by_key(|p| path_key(Path::new(&p.path)).len())
+        let mut best: Option<(&ProjectEntry, usize)> = None;
+        for p in &self.projects {
+            let pk = path_key(Path::new(&p.path));
+            let matches = key == pk
+                || key
+                    .strip_prefix(pk.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'));
+            if matches && best.is_none_or(|(_, len)| pk.len() >= len) {
+                best = Some((p, pk.len()));
+            }
+        }
+        best.map(|(p, _)| p)
     }
 
     /// 登记或更新项目绑定；返回是否为新项目。
@@ -335,16 +554,15 @@ pub fn save_projects(home: &Home, projects: &Projects) -> Result<()> {
 }
 
 /// projects.json 与 index.json 一样是整文件覆盖式保存：所有「重读 → 修改
-/// → 写回」必须经 [`update_projects`] 在全局锁内串行执行，否则 resolve 的
-/// last_used_at 刷新与 bind/unbind 并发时会互相覆盖（lost update）。
-static PROJECTS_LOCK: Mutex<()> = Mutex::new(());
-
-/// 在全局锁内重新加载 projects、执行 `mutate` 并整体写回。
+/// → 写回」必须经 [`update_projects`] 在全局状态锁内串行执行，否则 resolve
+/// 的 last_used_at 刷新与 bind/unbind 并发时会互相覆盖（lost update）。
+///
+/// 在全局状态锁内重新加载 projects、执行 `mutate` 并整体写回。
 pub fn update_projects<T>(
     home: &Home,
     mutate: impl FnOnce(&mut Projects) -> Result<T>,
 ) -> Result<T> {
-    let _guard = PROJECTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = StateLock::acquire(home)?;
     let mut projects = load_projects(home)?;
     let out = mutate(&mut projects)?;
     save_projects(home, &projects)?;
@@ -421,6 +639,142 @@ mod tests {
         let home = Home::from_root(dir.path().join(tag));
         home.ensure_dirs().unwrap();
         (dir, home)
+    }
+
+    #[test]
+    fn file_lock_is_exclusive_across_handles() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.lock");
+        let held = lock_file(&path).unwrap();
+        let other = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        assert!(
+            other.try_lock().is_err(),
+            "第二个句柄不应拿到已被持有的锁"
+        );
+        drop(held);
+        assert!(other.try_lock().is_ok(), "释放后应能重新加锁");
+    }
+
+    #[test]
+    fn file_lock_releases_to_waiter() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wait.lock");
+        let held = lock_file(&path).unwrap();
+        let p = path.clone();
+        let waiter = std::thread::spawn(move || lock_file(&p).is_ok());
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        assert!(!waiter.is_finished(), "持锁期间等待者应阻塞");
+        drop(held);
+        assert!(waiter.join().unwrap(), "释放后等待者应拿到锁");
+    }
+
+    #[test]
+    fn shared_state_lock_serializes_settings_and_index_writers() {
+        // 合并成单把锁后：写不同文件的线程同样串行，且都不丢更新；
+        // 若锁内误嵌套了 update_*，这里会按 30s 等锁超时暴露出来。
+        let (_d, home) = tmp_home("mixed");
+        let settings_home = home.clone();
+        let index_home = home.clone();
+        let settings_writer = std::thread::spawn(move || {
+            for i in 0..20 {
+                update_settings(&settings_home, |s| {
+                    s.proxy = format!("p{i}");
+                    Ok(())
+                })
+                .unwrap();
+            }
+        });
+        let index_writer = std::thread::spawn(move || {
+            for i in 0..20 {
+                update_index(&index_home, |index| {
+                    index.upsert(InstalledJdk {
+                        id: format!("vendor{i}@17.0.{i}+1"),
+                        name: format!("vendor{i}_17.0.{i}_1"),
+                        vendor: format!("vendor{i}"),
+                        version: format!("17.0.{i}+1"),
+                        feature: 17,
+                        lts: true,
+                        dir: format!("vendor{i}_17.0.{i}_1"),
+                        java_version_output: String::new(),
+                        installed_at: "t".into(),
+                    });
+                    Ok(())
+                })
+                .unwrap();
+            }
+        });
+        settings_writer.join().unwrap();
+        index_writer.join().unwrap();
+        assert_eq!(load_settings(&home).unwrap().proxy, "p19");
+        assert_eq!(load_index(&home).unwrap().installed.len(), 20);
+    }
+
+    #[test]
+    fn file_lock_returns_error_after_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("timeout.lock");
+        let _held = lock_file(&path).unwrap();
+        let start = std::time::Instant::now();
+        let err = lock_file_timeout(&path, std::time::Duration::from_millis(120));
+        assert!(err.is_err(), "持锁期间第二个锁应超时失败");
+        assert!(start.elapsed() >= std::time::Duration::from_millis(100));
+        assert!(err.unwrap_err().to_string().contains("超时"));
+    }
+
+    #[test]
+    fn apply_source_edit_validates_and_updates_like_gui_and_cli() {
+        use super::SourceFormError as E;
+        let mut presets = builtin_presets().to_vec();
+        let mut registry = presets[0].url.clone();
+        // 新建：trim 名称/URL 后入列，不切换当前源
+        assert_eq!(
+            apply_source_edit(&mut presets, &mut registry, None, " 镜像 ", "https://m.example/api/"),
+            Ok(Some("镜像".into()))
+        );
+        assert_eq!(presets.len(), 3);
+        assert_eq!(presets[2].url, "https://m.example/api");
+        assert_eq!(registry, builtin_presets()[0].url);
+        // 重复 URL（含尾斜杠）与非法协议
+        assert_eq!(
+            apply_source_edit(&mut presets, &mut registry, None, "x", "https://m.example/api/"),
+            Err(E::Duplicate {
+                name: "镜像".into(),
+                url: "https://m.example/api".into()
+            })
+        );
+        assert_eq!(
+            apply_source_edit(&mut presets, &mut registry, None, "x", "ftp://x"),
+            Err(E::UrlInvalid)
+        );
+        assert_eq!(
+            apply_source_edit(&mut presets, &mut registry, None, " ", ""),
+            Err(E::Needed)
+        );
+        // 编辑当前源：registry 跟随新 URL
+        apply_source_edit(
+            &mut presets,
+            &mut registry,
+            Some(0),
+            "官方",
+            "https://mirror.example/disco/v3.0",
+        )
+        .unwrap();
+        assert_eq!(registry, "https://mirror.example/disco/v3.0");
+        // 内置预设清空回退出厂定义（名称/URL 仍为出厂值时）；改名后认不出则报必填
+        let factory = builtin_presets()[1].clone();
+        assert_eq!(
+            apply_source_edit(&mut presets, &mut registry, Some(1), "", ""),
+            Ok(None)
+        );
+        assert_eq!(presets[1].url, factory.url);
+        assert_eq!(
+            apply_source_edit(&mut presets, &mut registry, Some(0), "", ""),
+            Err(E::Needed)
+        );
     }
 
     #[test]
@@ -533,6 +887,11 @@ mod tests {
         );
         assert_eq!(
             p.nearest_binding(Path::new("D:/work/other")).unwrap().jdk,
+            "temurin@21.0.4+7"
+        );
+        // 共享前缀的兄弟目录不能误匹配 D:/work/demo
+        assert_eq!(
+            p.nearest_binding(Path::new("D:/work/demo2")).unwrap().jdk,
             "temurin@21.0.4+7"
         );
         assert!(p.nearest_binding(Path::new("D:/elsewhere")).is_none());

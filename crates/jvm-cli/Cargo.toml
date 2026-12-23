@@ -16,7 +16,3 @@ clap = { version = "4", features = ["derive"] }
 tokio = { workspace = true }
 indicatif = "0.17"
 console = "0.15"
-chrono = { workspace = true }
-
-[dev-dependencies]
-tempfile = { workspace = true }

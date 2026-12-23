@@ -1,6 +1,6 @@
 //! 业务编排层：GUI 与 CLI 共用的完整流程。
 //!
-//! 两个壳（jvm-cli / jvm-tauri）只做输入输出呈现，安装、切换、绑定
+//! 两个壳（jvm-cli / jvm-gpui）只做输入输出呈现，安装、切换、绑定
 //! 的全部步骤收敛在这里，保证行为一致。
 
 use std::path::Path;
@@ -349,8 +349,11 @@ pub fn use_dir_with(
 
 /// 卸载：守卫（默认/被绑定拒绝）→ 删目录 → 删索引。
 pub fn uninstall(home: &Home, id: &JdkId) -> Result<()> {
+    // 守卫、删目录、摘索引在同一临界区内完成：期间另一进程无法为该
+    // 版本登记或绑定项目，不会留下指向已删目录的引用。
+    let _lock = store::StateLock::acquire(home)?;
     switcher::ensure_uninstallable(home, id)?;
-    let index = store::load_index(home)?;
+    let mut index = store::load_index(home)?;
     let rec = index
         .get(&id.to_string())
         .ok_or_else(|| Error::NotFound(id.to_string()))?
@@ -360,11 +363,8 @@ pub fn uninstall(home: &Home, id: &JdkId) -> Result<()> {
     if dir.exists() {
         std::fs::remove_dir_all(&dir)?;
     }
-    // 锁内重读-移除-写回，避免与并发安装/登记互相覆盖
-    store::update_index(home, |index| {
-        index.remove(&id.to_string());
-        Ok(())
-    })?;
+    index.remove(&id.to_string());
+    store::save_index(home, &index)?;
     Ok(())
 }
 
@@ -386,6 +386,14 @@ pub fn switch_default_with(
 
 /// 绑定项目目录：写 `.jvmrc` 并登记 projects.json。
 pub fn bind_project(home: &Home, dir: &Path, id: &JdkId) -> Result<bool> {
+    // 相对路径先按当前工作目录绝对化：projects.json 约定存绝对项目根，
+    // 否则之后从其他目录解析时 path_key 会按调用方目录拼接而匹配不上。
+    let dir = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(dir)
+    };
+    let dir = dir.as_path();
     crate::project::write_jvmrc(dir, id)?;
     let now = chrono::Utc::now().to_rfc3339();
     // 写回经全局锁串行：避免与 resolve 的 last_used_at 刷新等并发写者互相覆盖
