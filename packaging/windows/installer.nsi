@@ -16,7 +16,7 @@
 !define JD_WM_SETTINGCHANGE 0x001A
 
 !ifndef PRODUCT_VERSION
-  !define PRODUCT_VERSION "0.1.1"
+  !define PRODUCT_VERSION "0.1.2"
 !endif
 !ifndef SOURCE_DIR
   !define SOURCE_DIR "stage"
